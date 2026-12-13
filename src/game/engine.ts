@@ -10,6 +10,7 @@ import {
   buildCollectibleModel,
   buildDistantShoreline,
   buildFestivePineTree,
+  buildFinishArchModel,
   buildIskenderunBuilding,
   buildMonumentModel,
   buildObstacleModel,
@@ -44,6 +45,7 @@ import {
   advanceMultiplier,
   classifyHitSeverity,
   computeDynamicFov,
+  computeLevelStars,
   computeNearMissPoints,
   computePowerUpDuration,
   computeRunSpeed,
@@ -59,12 +61,17 @@ import {
   getCollectiblePoints,
   getEffectiveScoreMultiplier,
   getEquippedSkateboardConfig,
+  getLevelConfig,
   getNextCulturalMilestone,
   getObstacleBoundingBox,
+  getStoryThemeForLevel,
   loadMarketState,
   planSpawnGroup,
   resolveChaseOnCollision,
+  resolveSurfaceAndWallBounds,
   saveBestScore,
+  saveMarketState,
+  saveStoryLevelResult,
   stepChaseState,
   stepSkateboardState,
   type BridgeSurface,
@@ -81,21 +88,27 @@ import {
   MONUMENT_META,
   POWERUP_META,
   REGIONS,
+  TOTAL_STORY_LEVELS,
   type ActivePowerUpStatus,
   type CharacterId,
   type CollectibleKind,
   type CulturalCard,
   type GameState,
+  type HudLevelGoal,
   type HudSnapshot,
+  type LevelCompleteSummary,
+  type LevelConfig,
   type MarketSaveState,
   type MonumentCard,
   type MonumentKind,
   type NearMissEvent,
   type ObstacleKind,
   type PickupFeedbackEvent,
+  type PlayMode,
   type PowerUpKind,
   type RegionId,
   type RunSummary,
+  type StoryThemeConfig,
 } from './types';
 
 interface PooledObstacle {
@@ -227,6 +240,7 @@ const _scaleVec = new THREE.Vector3();
 export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onGameOver: (summary: RunSummary) => void;
+  onLevelComplete?: (summary: LevelCompleteSummary) => void;
   onPauseRequest: () => void;
   onMuteToggleRequest: () => void;
   onStartFromTitleRequest: () => void;
@@ -256,8 +270,13 @@ export class RunnerEngine {
   private disposed = false;
 
   private gameState: GameState = 'title';
-  private characterId: CharacterId = 'hakan';
+  private characterId: CharacterId = 'furkan';
   private regionId: RegionId = 'antakya';
+  private activeBaseRegion: RegionId = 'antakya';
+  private playMode: PlayMode = 'story';
+  private storyLevel = 1;
+  private activeLevelConfig: LevelConfig = getLevelConfig(1);
+  private activeTheme: StoryThemeConfig = getStoryThemeForLevel(1);
 
   // Character rigs cache
   private characterRigs = new Map<CharacterId, CharacterRig>();
@@ -315,7 +334,12 @@ export class RunnerEngine {
   private squashY = 1;
   private runPhase = 0;
   private prevStepSign = 1;
-  private titleSpinAngle = 0.35;
+  private titleSpinAngle = 0.14;
+  private titleIdleKind: 'idle_breathe' | 'walk_march' | 'joy_jump' | 'dance_groove' | 'wave_greet' = 'wave_greet';
+  private titleIdleTimer = 0;
+  private titleIdleDuration = 2.6;
+  private titleAnimPhase = 0;
+  private titleShowcaseStep = 0;
 
   // Police & Dog Chase state
   private chaseState: ChaseState = createInitialChaseState();
@@ -379,6 +403,24 @@ export class RunnerEngine {
   private monumentCardTimer = 0;
   private hudSyncTimer = 0;
 
+  // 500-Level Story & Finish Arch state
+  private finishArchGroup!: THREE.Group;
+  private finishArchActive = false;
+  private finishArchZ = -100;
+  private isLevelCompleting = false;
+  private levelCompleteTimer = 0;
+  private levelConfettiCooldown = 0;
+  private pendingLevelSummary: LevelCompleteSummary | null = null;
+  private storyCollectCount = 0;
+  private storyParkourCount = 0;
+  private storyTimeRemaining = 0;
+  private storyTimeExpired = false;
+  private storyStumblesCount = 0;
+  private storyIntroBannerTimer = 0;
+  private countedOverpasses = new Set<PooledOverpass>();
+  private countedUnderpasses = new Set<PooledUnderpass>();
+  private countedBridges = new Set<PooledBridge>();
+
   // Touch swipe state
   private touchStartX = 0;
   private touchStartY = 0;
@@ -397,8 +439,18 @@ export class RunnerEngine {
     this.initRendererAndScene();
     this.initCharacterRigs();
     this.initTrackAndPools();
-    this.applyRegionTheme(this.regionId);
+    if (this.playMode === 'story') {
+      this.applyStoryTheme(this.activeTheme, true);
+    } else {
+      this.applyRegionTheme(this.regionId, true);
+    }
+    this.characterId = this.marketState.equippedCharacter;
     this.selectCharacter(this.characterId);
+    this.sound.setOnMusicTrackChange(() => {
+      if (!this.disposed && this.gameState === 'playing') {
+        this.emitHud();
+      }
+    });
     this.bindEvents();
 
     if (!this.isSoftwareGl) {
@@ -894,7 +946,7 @@ export class RunnerEngine {
     const collectibleCounts: Record<CollectibleKind, number> = {
       gold_coin: 42,
       kebab_meat: 42,
-      kunefe_dessert: 16,
+      kunefe_dessert: 28,
     };
     (Object.keys(collectibleCounts) as CollectibleKind[]).forEach((kind) => {
       for (let i = 0; i < collectibleCounts[kind]; i++) {
@@ -982,7 +1034,7 @@ export class RunnerEngine {
     }
 
     // Underpass Stone Tunnel Pool
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const mesh = buildUnderpassTunnelModel(this.textures);
       mesh.visible = false;
       this.scene.add(mesh);
@@ -994,7 +1046,7 @@ export class RunnerEngine {
     }
 
     // Historic Stone River Bridge Pool
-    for (const raisedLane of [0, 2]) {
+    for (const raisedLane of [0, 2, 0]) {
       const mesh = buildStoneRiverBridgeModel(this.textures, raisedLane);
       mesh.visible = false;
       this.scene.add(mesh);
@@ -1007,6 +1059,11 @@ export class RunnerEngine {
         raisedHeight: 1.08,
       });
     }
+
+    // 500-Level Finish Arch (Bitiş Kemeri)
+    this.finishArchGroup = buildFinishArchModel(this.textures);
+    this.finishArchGroup.visible = false;
+    this.scene.add(this.finishArchGroup);
 
     // Pooled InstancedMesh Particle Ring Buffer (smooth spheres instead of boxes)
     const pGeo = new THREE.SphereGeometry(0.085, 8, 6);
@@ -1115,7 +1172,7 @@ export class RunnerEngine {
     this.nextArchZ = -32 - ARCH_INTERVAL_METERS * 2;
 
     const primaryKind: MonumentKind =
-      this.regionId === 'iskenderun' ? 'kaptan_pasa' : 'habibi_neccar';
+      this.activeBaseRegion === 'iskenderun' ? 'kaptan_pasa' : 'habibi_neccar';
     const mosque = this.monumentPool.find((m) => m.kind === primaryKind);
     if (mosque) {
       mosque.active = true;
@@ -1219,6 +1276,7 @@ export class RunnerEngine {
   }
 
   public selectCharacter(id: CharacterId): void {
+    const changed = this.characterId !== id;
     this.characterId = id;
     for (const [cid, rig] of this.characterRigs.entries()) {
       rig.root.visible = cid === id;
@@ -1226,36 +1284,96 @@ export class RunnerEngine {
         this.activeRig = rig;
       }
     }
-    this.syncCharacterTransform();
+    if (this.gameState === 'title') {
+      if (changed) {
+        this.triggerTitleCharacterReaction(id);
+      }
+      this.updateTitleShowcase(0);
+    } else {
+      this.syncCharacterTransform();
+    }
+  }
+
+  private triggerTitleCharacterReaction(id: CharacterId): void {
+    const idx = Math.max(0, CHARACTERS.findIndex((c) => c.id === id));
+    const bucket = idx % 3;
+    this.titleIdleTimer = 0;
+    this.titleAnimPhase = 0;
+    this.titleShowcaseStep = 0;
+    if (bucket === 0) {
+      this.titleIdleKind = 'joy_jump';
+      this.titleIdleDuration = 2.35;
+    } else if (bucket === 1) {
+      this.titleIdleKind = 'dance_groove';
+      this.titleIdleDuration = 3.4;
+    } else {
+      this.titleIdleKind = 'wave_greet';
+      this.titleIdleDuration = 2.5;
+    }
+  }
+
+  private pickNextTitleIdleAnim(): void {
+    const idx = Math.max(0, CHARACTERS.findIndex((c) => c.id === this.characterId));
+    this.titleShowcaseStep += 1;
+    const cycle: ReadonlyArray<'walk_march' | 'joy_jump' | 'dance_groove' | 'wave_greet' | 'idle_breathe'> =
+      idx % 2 === 0
+        ? ['walk_march', 'joy_jump', 'idle_breathe', 'dance_groove', 'wave_greet']
+        : ['dance_groove', 'walk_march', 'wave_greet', 'joy_jump', 'idle_breathe'];
+
+    const next = cycle[(this.titleShowcaseStep + idx) % cycle.length];
+    this.titleIdleKind = next;
+    this.titleIdleTimer = 0;
+    this.titleAnimPhase = 0;
+    switch (next) {
+      case 'walk_march':
+        this.titleIdleDuration = 3.3;
+        break;
+      case 'joy_jump':
+        this.titleIdleDuration = 2.35;
+        break;
+      case 'dance_groove':
+        this.titleIdleDuration = 3.7;
+        break;
+      case 'wave_greet':
+        this.titleIdleDuration = 2.5;
+        break;
+      case 'idle_breathe':
+        this.titleIdleDuration = 1.75;
+        break;
+    }
   }
 
   public selectRegion(id: RegionId): void {
-    if (this.regionId === id) return;
     this.regionId = id;
-    this.applyRegionTheme(id);
+    if (this.playMode === 'endless') {
+      this.applyRegionTheme(id);
+      if (this.gameState === 'title') {
+        this.placeFirstTitleLandmark();
+      }
+    }
+  }
+
+  public setPlayConfig(mode: PlayMode, level?: number): void {
+    this.playMode = mode;
+    if (mode === 'story') {
+      this.storyLevel = Math.max(
+        1,
+        Math.min(TOTAL_STORY_LEVELS, Math.floor(level ?? this.storyLevel)),
+      );
+      this.activeLevelConfig = getLevelConfig(this.storyLevel);
+      this.activeTheme = this.activeLevelConfig.theme;
+      this.applyStoryTheme(this.activeTheme);
+    } else {
+      this.applyRegionTheme(this.regionId);
+    }
     if (this.gameState === 'title') {
       this.placeFirstTitleLandmark();
     }
   }
 
-  private applyRegionTheme(id: RegionId): void {
-    const region = REGIONS.find((r) => r.id === id) ?? REGIONS[0];
-    this.scene.background = new THREE.Color(region.skyHorizonHex);
-    this.skyMat.uniforms.topColor.value.setHex(region.skyTopHex);
-    this.skyMat.uniforms.horizonColor.value.setHex(region.skyHorizonHex);
-    this.scene.fog = new THREE.FogExp2(
-      region.fogHex,
-      id === 'antakya' ? 0.0085 : 0.0068,
-    );
-    this.dirLight.color.setHex(region.sunHex);
-    this.hemiLight.color.setHex(region.hemiSkyHex);
-    this.hemiLight.groundColor.setHex(region.hemiGroundHex);
-
-    const groundMat = this.groundPlane.material as THREE.MeshStandardMaterial;
-    groundMat.color.setHex(id === 'antakya' ? 0xc8b292 : 0xbccbd8);
-    this.seaPlane.visible = true;
-    const seaMat = this.seaPlane.material as THREE.MeshStandardMaterial;
-    seaMat.color.setHex(id === 'antakya' ? 0x99d5c9 : 0xffffff);
+  private switchBaseRegionDecor(id: RegionId, forceRebuildDolmus = false): void {
+    const regionChanged = forceRebuildDolmus || this.activeBaseRegion !== id;
+    this.activeBaseRegion = id;
 
     const roadTex =
       id === 'antakya'
@@ -1274,17 +1392,77 @@ export class RunnerEngine {
       chunk.iskenderunDecor.visible = id === 'iskenderun';
     }
 
-    for (const obs of this.obstaclePool) {
-      if (obs.kind === 'dolmus') {
-        const wasVisible = obs.mesh.visible;
-        const pos = obs.mesh.position.clone();
-        this.scene.remove(obs.mesh);
-        obs.mesh = buildObstacleModel('dolmus', this.textures, id);
-        obs.mesh.visible = wasVisible;
-        obs.mesh.position.copy(pos);
-        this.scene.add(obs.mesh);
+    if (regionChanged) {
+      for (const obs of this.obstaclePool) {
+        if (obs.kind === 'dolmus') {
+          const wasVisible = obs.mesh.visible;
+          const pos = obs.mesh.position.clone();
+          this.scene.remove(obs.mesh);
+          obs.mesh = buildObstacleModel('dolmus', this.textures, id);
+          obs.mesh.visible = wasVisible;
+          obs.mesh.position.copy(pos);
+          this.scene.add(obs.mesh);
+        }
       }
     }
+  }
+
+  private applyRegionTheme(id: RegionId, force = false): void {
+    const region = REGIONS.find((r) => r.id === id) ?? REGIONS[0];
+    this.scene.background = new THREE.Color(region.skyHorizonHex);
+    this.skyMat.uniforms.topColor.value.setHex(region.skyTopHex);
+    this.skyMat.uniforms.horizonColor.value.setHex(region.skyHorizonHex);
+    this.scene.fog = new THREE.FogExp2(
+      region.fogHex,
+      id === 'antakya' ? 0.0085 : 0.0068,
+    );
+    this.dirLight.color.setHex(region.sunHex);
+    this.dirLight.intensity = 2.15;
+    this.hemiLight.color.setHex(region.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(region.hemiGroundHex);
+    this.hemiLight.intensity = 0.88;
+
+    const groundMat = this.groundPlane.material as THREE.MeshStandardMaterial;
+    groundMat.color.setHex(id === 'antakya' ? 0xc8b292 : 0xbccbd8);
+    this.seaPlane.visible = true;
+    const seaMat = this.seaPlane.material as THREE.MeshStandardMaterial;
+    seaMat.color.setHex(id === 'antakya' ? 0x99d5c9 : 0xffffff);
+    this.roadMat.color.setHex(0xffffff);
+
+    if (this.snowPoints) {
+      const snowMat = this.snowPoints.material as THREE.PointsMaterial;
+      snowMat.color.setHex(0xffffff);
+      snowMat.opacity = 0.88;
+    }
+
+    this.switchBaseRegionDecor(id, force);
+  }
+
+  private applyStoryTheme(theme: StoryThemeConfig, force = false): void {
+    this.scene.background = new THREE.Color(theme.skyHorizonHex);
+    this.skyMat.uniforms.topColor.value.setHex(theme.skyTopHex);
+    this.skyMat.uniforms.horizonColor.value.setHex(theme.skyHorizonHex);
+    this.scene.fog = new THREE.FogExp2(theme.fogHex, theme.fogDensity);
+    this.dirLight.color.setHex(theme.sunHex);
+    this.dirLight.intensity = theme.sunIntensity;
+    this.hemiLight.color.setHex(theme.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(theme.hemiGroundHex);
+    this.hemiLight.intensity = theme.hemiIntensity;
+
+    const groundMat = this.groundPlane.material as THREE.MeshStandardMaterial;
+    groundMat.color.setHex(theme.groundHex);
+    this.seaPlane.visible = true;
+    const seaMat = this.seaPlane.material as THREE.MeshStandardMaterial;
+    seaMat.color.setHex(theme.seaHex);
+    this.roadMat.color.setHex(theme.roadTintHex);
+
+    if (this.snowPoints) {
+      const snowMat = this.snowPoints.material as THREE.PointsMaterial;
+      snowMat.color.setHex(theme.snowHex);
+      snowMat.opacity = theme.snowOpacity;
+    }
+
+    this.switchBaseRegionDecor(theme.baseRegion, force);
   }
 
   public getState(): GameState {
@@ -1292,10 +1470,14 @@ export class RunnerEngine {
   }
 
   public setMarketState(next: MarketSaveState): void {
+    const charChanged = next.equippedCharacter !== this.marketState.equippedCharacter;
     this.marketState = next;
     for (const rig of this.characterRigs.values()) {
       rig.applyOutfit(next.equippedOutfit);
       rig.applySkateboardSkin(next.equippedSkateboard);
+    }
+    if (charChanged) {
+      this.selectCharacter(next.equippedCharacter);
     }
     if (this.gameState === 'playing') {
       this.emitHud();
@@ -1319,6 +1501,7 @@ export class RunnerEngine {
     this.gameState = 'playing';
     this.titleSpinAngle = 0;
     this.clock.getDelta();
+    this.sound.startRunMusic();
     this.sound.playPoliceWhistle();
     this.sound.playDogBark();
     this.syncPoliceTransform(0.016);
@@ -1328,19 +1511,23 @@ export class RunnerEngine {
   public pauseRun(): void {
     if (this.gameState !== 'playing' || this.isDying) return;
     this.gameState = 'paused';
+    this.sound.pauseRunMusic();
   }
 
   public resumeRun(): void {
     if (this.gameState !== 'paused') return;
     this.sound.unlock();
+    this.sound.resumeRunMusic();
     this.clock.getDelta();
     this.gameState = 'playing';
   }
 
   public returnToTitle(): void {
+    this.sound.stopRunMusic(0.35);
     this.resetWorldForRun();
     this.gameState = 'title';
-    this.titleSpinAngle = 0.35;
+    this.titleSpinAngle = 0.14;
+    this.triggerTitleCharacterReaction(this.characterId);
     this.policeRig.root.visible = false;
     this.policeDogRig.root.visible = false;
     this.policeShadow.visible = false;
@@ -1404,8 +1591,39 @@ export class RunnerEngine {
     this.culturalCardTimer = 0;
     this.activeMonumentCard = null;
     this.monumentCardTimer = 0;
-    this.dirLight.intensity = 2.15;
-    this.hemiLight.intensity = 0.88;
+
+    this.finishArchActive = false;
+    this.finishArchZ = -100;
+    this.finishArchGroup.visible = false;
+    this.isLevelCompleting = false;
+    this.levelCompleteTimer = 0;
+    this.levelConfettiCooldown = 0;
+    this.pendingLevelSummary = null;
+    this.storyCollectCount = 0;
+    this.storyParkourCount = 0;
+    this.storyStumblesCount = 0;
+    this.storyTimeExpired = false;
+    this.countedOverpasses.clear();
+    this.countedUnderpasses.clear();
+    this.countedBridges.clear();
+
+    if (this.playMode === 'story') {
+      this.activeLevelConfig = getLevelConfig(this.storyLevel);
+      this.activeTheme = this.activeLevelConfig.theme;
+      this.applyStoryTheme(this.activeTheme);
+      this.storyTimeRemaining =
+        this.activeLevelConfig.mode === 'time_trial'
+          ? this.activeLevelConfig.timeLimitSeconds
+          : 0;
+      this.storyIntroBannerTimer = 3.4;
+      if (this.activeLevelConfig.mode === 'chase') {
+        this.chaseState = { gapMeters: 1.95, alertTimer: 4.0 };
+      }
+    } else {
+      this.applyRegionTheme(this.regionId);
+      this.storyTimeRemaining = 0;
+      this.storyIntroBannerTimer = 0;
+    }
 
     for (let i = 0; i < this.chunks.length; i++) {
       this.chunks[i].z = 12 - i * CHUNK_LENGTH;
@@ -1605,6 +1823,9 @@ export class RunnerEngine {
     );
     if (!activated) return;
     this.skateboardState = nextState;
+    if (this.playMode === 'story' && this.activeLevelConfig.mode === 'parkour') {
+      this.storyParkourCount++;
+    }
     this.slideTimer = 0;
     this.squashX = 1.18;
     this.squashY = 0.84;
@@ -1674,6 +1895,89 @@ export class RunnerEngine {
     }
   }
 
+  private getProjectedFinishZ(): number | null {
+    if (this.finishArchActive) return this.finishArchZ;
+    if (
+      this.playMode === 'story' &&
+      (this.activeLevelConfig.mode === 'chase' ||
+        this.activeLevelConfig.mode === 'time_trial')
+    ) {
+      return -(this.activeLevelConfig.targetDistance - this.distance);
+    }
+    return null;
+  }
+
+  private isNearFinishZone(z: number, frontPad = 16, backPad = 20): boolean {
+    const finishZ = this.getProjectedFinishZ();
+    if (finishZ === null) return false;
+    return z >= finishZ - backPad && z <= finishZ + frontPad;
+  }
+
+  private findSafeFinishArchZ(desiredZ: number): number {
+    const baseZ = Math.min(-36, desiredZ);
+    const offsets = [0, -6, 6, -12, 12, -18, 16, -24, -30, -36, -42, -48, -56, -64];
+    for (const off of offsets) {
+      const candidate = Math.min(-34, baseZ + off);
+      if (
+        !this.isInsideSetpieceFootprint(candidate, 12, 12) &&
+        !this.isNearActiveArch(candidate, 14, 14)
+      ) {
+        return candidate;
+      }
+    }
+
+    // Fallback: ensure no far-ahead setpiece overlaps baseZ
+    for (const ov of this.overpassPool) {
+      if (ov.active && baseZ >= ov.z - 20 && baseZ <= ov.z + 26 && ov.z < -26) {
+        ov.active = false;
+        ov.mesh.visible = false;
+      }
+    }
+    for (const tun of this.underpassPool) {
+      if (tun.active && baseZ >= tun.z - 24 && baseZ <= tun.z + 24 && tun.z < -26) {
+        tun.active = false;
+        tun.mesh.visible = false;
+      }
+    }
+    for (const br of this.bridgePool) {
+      if (br.active && baseZ >= br.z - 23 && baseZ <= br.z + 23 && br.z < -26) {
+        br.active = false;
+        br.mesh.visible = false;
+      }
+    }
+    return baseZ;
+  }
+
+  private clearFinishArchZone(archZ: number): void {
+    for (const obs of this.obstaclePool) {
+      if (!obs.active) continue;
+      if (obs.z >= archZ - 24 && obs.z <= archZ + 16) {
+        obs.active = false;
+        obs.mesh.visible = false;
+      } else if (obs.z < archZ && obs.speedOffset > 0) {
+        obs.speedOffset = 0;
+      }
+    }
+    for (const tramp of this.trampolinePool) {
+      if (tramp.active && tramp.z >= archZ - 24 && tramp.z <= archZ + 16) {
+        tramp.active = false;
+        tramp.rig.group.visible = false;
+      }
+    }
+    for (const pad of this.speedPadPool) {
+      if (pad.active && pad.z >= archZ - 16 && pad.z <= archZ + 12) {
+        pad.active = false;
+        pad.mesh.visible = false;
+      }
+    }
+    for (const arch of this.archPool) {
+      if (arch.active && arch.z >= archZ - 16 && arch.z <= archZ + 16) {
+        arch.active = false;
+        arch.mesh.visible = false;
+      }
+    }
+  }
+
   private spawnNextMonumentIfNeeded(): void {
     while (this.nextMonumentZ > -145) {
       const kind = MONUMENT_ORDER[this.monumentCursor % MONUMENT_ORDER.length];
@@ -1692,49 +1996,97 @@ export class RunnerEngine {
     }
 
     while (this.nextArchZ > -145) {
+      let archZ = this.nextArchZ;
+      for (let guard = 0; guard < 4; guard++) {
+        if (
+          this.isInsideSetpieceFootprint(archZ, 10, 10) ||
+          this.isNearFinishZone(archZ, 18, 18)
+        ) {
+          archZ -= 24;
+        } else {
+          break;
+        }
+      }
       const slot = this.archPool.find((a) => !a.active);
-      if (slot) {
+      if (slot && !this.isInsideSetpieceFootprint(archZ, 10, 10) && !this.isNearFinishZone(archZ, 18, 18)) {
         slot.active = true;
-        slot.z = this.nextArchZ;
+        slot.z = archZ;
         slot.cardShown = false;
         slot.mesh.visible = true;
         slot.mesh.position.set(0, 0, slot.z);
         slot.mesh.rotation.set(0, 0, 0);
       }
-      this.nextArchZ -= ARCH_INTERVAL_METERS;
+      this.nextArchZ = archZ - ARCH_INTERVAL_METERS;
     }
   }
 
-  private isNearActiveArch(z: number, minGap = 5.5): boolean {
+  private isNearActiveArch(z: number, frontPad = 16, backPad = 16): boolean {
     for (const arch of this.archPool) {
-      if (arch.active && Math.abs(arch.z - z) < minGap) {
+      if (arch.active && z >= arch.z - backPad && z <= arch.z + frontPad) {
         return true;
       }
     }
     return false;
   }
 
-  private isInsideSetpieceFootprint(z: number, pad = 16): boolean {
+  private isInsideSetpieceFootprint(z: number, frontPad = 14, backPad = 14): boolean {
     for (const ov of this.overpassPool) {
-      if (ov.active && Math.abs(ov.z - z) < pad) return true;
+      if (ov.active && z >= ov.z - 8 - backPad && z <= ov.z + 14 + frontPad) {
+        return true;
+      }
     }
     for (const tun of this.underpassPool) {
-      if (tun.active && Math.abs(tun.z - z) < pad) return true;
+      if (tun.active && z >= tun.z - 12 - backPad && z <= tun.z + 12 + frontPad) {
+        return true;
+      }
     }
     for (const br of this.bridgePool) {
-      if (br.active && Math.abs(br.z - z) < pad) return true;
+      if (br.active && z >= br.z - 11 - backPad && z <= br.z + 11 + frontPad) {
+        return true;
+      }
     }
     return false;
   }
 
   private spawnNextSetpieceIfNeeded(): void {
     while (this.nextSetpieceZ > -135) {
-      let spZ = this.nextSetpieceZ;
-      if (this.isNearActiveArch(spZ, 17)) {
-        spZ -= 22;
+      if (this.finishArchActive && this.nextSetpieceZ <= this.finishArchZ + 32) {
+        break;
       }
 
-      const kindIdx = this.setpieceCursor % 3;
+      let spZ = this.nextSetpieceZ;
+      for (let guard = 0; guard < 3; guard++) {
+        if (this.isNearActiveArch(spZ, 16, 22)) {
+          spZ -= 24;
+        } else {
+          break;
+        }
+      }
+
+      const interval =
+        this.playMode === 'story' &&
+        (this.activeTheme.extraTrampolines ||
+          this.activeTheme.extraOverpasses ||
+          this.activeLevelConfig.mode === 'parkour')
+          ? 44
+          : SETPIECE_INTERVAL_METERS;
+
+      if (this.isNearFinishZone(spZ, 30, 30)) {
+        this.nextSetpieceZ = spZ - interval;
+        continue;
+      }
+
+      let kindIdx = this.setpieceCursor % 3;
+      if (this.playMode === 'story') {
+        if (this.activeTheme.extraBridges && !this.activeTheme.extraOverpasses) {
+          kindIdx = this.setpieceCursor % 3 === 1 ? 0 : 2;
+        } else if (
+          this.activeTheme.extraOverpasses ||
+          this.activeLevelConfig.mode === 'parkour'
+        ) {
+          kindIdx = [0, 1, 0, 2][this.setpieceCursor % 4];
+        }
+      }
       this.setpieceCursor++;
 
       if (kindIdx === 0) {
@@ -1774,11 +2126,11 @@ export class RunnerEngine {
             );
           }
 
-          // Underneath obstacles in ground lane so running on the overpass sails safely over them
-          const groundLane = ov.deckLanes[0];
-          this.activateObstacle('wooden_barrier', groundLane, spZ + 1.5, false);
+          // Keep ground lanes under the overpass completely clear of jump barriers (avoid ceiling traps)
           const openGroundLane = ov.deckLanes.includes(0) ? 2 : 0;
           this.spawnCollectibleLine(openGroundLane, spZ + 6, 4, 3.0, 0.85, 'coins');
+          const underDeckLane = ov.deckLanes[0] === ov.rampLane ? ov.deckLanes[1] : ov.deckLanes[0];
+          this.spawnCollectibleLine(underDeckLane, spZ + 4, 3, 3.2, 0.85, 'meat_line');
         }
       } else if (kindIdx === 1) {
         // 2. Underpass Stone Tunnel (Alt Geçit / Tünel)
@@ -1823,7 +2175,7 @@ export class RunnerEngine {
         }
       }
 
-      this.nextSetpieceZ = spZ - SETPIECE_INTERVAL_METERS;
+      this.nextSetpieceZ = spZ - interval;
     }
   }
 
@@ -1858,7 +2210,17 @@ export class RunnerEngine {
       return;
     }
 
-    if (this.isInsideSetpieceFootprint(cursorZ, 17)) {
+    if (this.finishArchActive && cursorZ <= this.finishArchZ + 18) {
+      this.nextSpawnZ = cursorZ - 16;
+      return;
+    }
+
+    if (this.isNearFinishZone(cursorZ, 18, 22)) {
+      this.nextSpawnZ = cursorZ - 16;
+      return;
+    }
+
+    if (this.isInsideSetpieceFootprint(cursorZ, 8, 8)) {
       this.nextSpawnZ = cursorZ - 16;
       return;
     }
@@ -1871,10 +2233,11 @@ export class RunnerEngine {
 
     for (const obs of plan.obstacles) {
       const oz = cursorZ + obs.zOffset;
-      if (this.isInsideSetpieceFootprint(oz, 15)) continue;
+      if (this.isInsideSetpieceFootprint(oz, 8, 8)) continue;
+      if (this.isNearFinishZone(oz, 16, 22)) continue;
       // Never place an overhead hanging sign directly inside a wide Uzun Çarşı stone arch
       const resolvedKind =
-        obs.kind === 'hanging_sign' && this.isNearActiveArch(oz)
+        obs.kind === 'hanging_sign' && this.isNearActiveArch(oz, 6, 6)
           ? 'wooden_barrier'
           : obs.kind;
       this.activateObstacle(resolvedKind, obs.lane, oz, obs.moving);
@@ -1884,17 +2247,34 @@ export class RunnerEngine {
     }
     this.lastStaticObstacleLanes = nextStaticLanes;
 
+    const collectTarget =
+      this.playMode === 'story' && this.activeLevelConfig.mode === 'collect'
+        ? this.activeLevelConfig.collectTarget
+        : undefined;
+
     for (const col of plan.collectibles) {
       const cz = cursorZ + col.zOffset;
-      if (this.isInsideSetpieceFootprint(cz, 14)) continue;
+      if (this.isInsideSetpieceFootprint(cz, 6, 6)) continue;
+      const lineMode =
+        collectTarget === 'gold_coin'
+          ? 'coins'
+          : collectTarget === 'kunefe_dessert'
+            ? 'desserts'
+            : collectTarget === 'kebab_meat'
+              ? 'meat_skewers'
+              : col.mode;
+
       if (col.shape === 'arc') {
+        const arcPeakKind: CollectibleKind =
+          collectTarget ??
+          (col.mode === 'meat_arc' ? 'kebab_meat' : 'kunefe_dessert');
         this.spawnCollectibleArc(
           col.lane,
           cz,
           col.count,
           col.peakHeight,
-          col.mode === 'meat_arc' ? 'kebab_meat' : 'kunefe_dessert',
-          col.mode === 'meat_arc',
+          arcPeakKind,
+          collectTarget !== 'gold_coin' && col.mode === 'meat_arc',
         );
       } else if (col.shape === 'slide_line') {
         this.spawnCollectibleLine(
@@ -1903,7 +2283,7 @@ export class RunnerEngine {
           col.count,
           2.0,
           col.peakHeight,
-          col.mode,
+          lineMode,
         );
       } else {
         this.spawnCollectibleLine(
@@ -1912,12 +2292,24 @@ export class RunnerEngine {
           col.count,
           2.1,
           col.peakHeight,
-          col.mode,
+          lineMode,
         );
       }
     }
 
-    if (this.spawnPatternIndex % 3 === 2 && !this.isInsideSetpieceFootprint(cursorZ - 6, 15)) {
+    const extraTramps =
+      this.playMode === 'story' &&
+      (this.activeTheme.extraTrampolines ||
+        this.activeLevelConfig.mode === 'parkour');
+    const extraSpeedPads =
+      this.playMode === 'story' &&
+      this.activeLevelConfig.mode === 'time_trial';
+
+    if (
+      (extraTramps ? this.spawnPatternIndex % 2 === 1 : this.spawnPatternIndex % 3 === 2) &&
+      !this.isInsideSetpieceFootprint(cursorZ - 14, 14, 14) &&
+      !this.isNearFinishZone(cursorZ - 14, 16, 24)
+    ) {
       // Spawn a colorful Trampoline in the open lane + high-altitude airborne bonus trail!
       this.activateTrampoline(plan.clearLane, cursorZ - 5.5);
       const airX = LANE_X_POSITIONS[plan.clearLane];
@@ -1933,11 +2325,18 @@ export class RunnerEngine {
           i === 2 ? 'kunefe_dessert' : 'kebab_meat',
         );
       }
-    } else if (this.spawnPatternIndex % 5 === 0) {
+    } else if (
+      this.spawnPatternIndex % 5 === 0 &&
+      !this.isInsideSetpieceFootprint(cursorZ - 7.5, 6, 6)
+    ) {
       const chosen =
         POWERUP_KINDS[Math.floor(this.spawnPatternIndex / 5) % POWERUP_KINDS.length];
       this.activatePowerUp(chosen, plan.powerUpLane, cursorZ - 7.5);
-    } else if (this.spawnPatternIndex % 3 === 0) {
+    } else if (
+      (extraSpeedPads ? this.spawnPatternIndex % 2 === 0 : this.spawnPatternIndex % 3 === 0) &&
+      !this.isInsideSetpieceFootprint(cursorZ - 6, 6, 6) &&
+      !this.isNearFinishZone(cursorZ - 6, 12, 16)
+    ) {
       // Spawn a road Speed Strip in the guaranteed clear lane!
       this.activateSpeedPad(plan.clearLane, cursorZ - 6.0);
     }
@@ -2132,6 +2531,8 @@ export class RunnerEngine {
     this.smoothedDt = THREE.MathUtils.lerp(this.smoothedDt, clampedDt, 0.45);
     const dt = this.isSoftwareGl ? clampedDt : this.smoothedDt;
 
+    this.sound.updateMusic(clampedDt);
+
     if (this.gameState === 'title') {
       this.updateTitleShowcase(dt);
       this.updateSnow(dt, 0);
@@ -2183,68 +2584,289 @@ export class RunnerEngine {
   }
 
   private updateTitleShowcase(dt: number): void {
-    this.titleSpinAngle += dt * 0.72;
-    this.runPhase += dt * 2.2;
+    const rig = this.activeRig;
     const isPortrait = this.camera.aspect < 0.85;
-    const heroX = isPortrait ? 0 : 1.25;
-    const heroZ = isPortrait ? 1.7 : 1.5;
-
-    this.activeRig.root.position.set(heroX, 0, heroZ);
-    this.activeRig.root.rotation.set(0, Math.PI + this.titleSpinAngle, 0);
-    this.activeRig.visual.visible = true;
-    this.activeRig.visual.scale.set(1, 1, 1);
-    this.activeRig.visual.rotation.set(0, 0, 0);
-    this.activeRig.torso.rotation.set(0, 0, 0);
-    this.activeRig.skateboard.visible = false;
+    const heroX = 0;
+    const heroZ = isPortrait ? 1.55 : 1.45;
     const isHamdi = this.characterId === 'hamdi';
-    this.activeRig.visual.position.y = isHamdi
-      ? Math.abs(Math.sin(this.runPhase * 1.15)) * 0.055
-      : Math.sin(this.runPhase) * 0.03;
-    this.activeRig.head.rotation.y = 0;
-    this.activeRig.head.rotation.z = isHamdi
-      ? Math.sin(this.runPhase * 1.1) * 0.07
-      : 0;
-    if (this.activeRig.leftAntenna && this.activeRig.rightAntenna) {
-      this.activeRig.leftAntenna.rotation.x =
-        0.22 + Math.sin(this.runPhase * 1.8) * 0.18;
-      this.activeRig.rightAntenna.rotation.x =
-        0.22 + Math.cos(this.runPhase * 1.8) * 0.18;
-      this.activeRig.leftAntenna.rotation.z =
-        0.28 + Math.cos(this.runPhase * 1.4) * 0.12;
-      this.activeRig.rightAntenna.rotation.z =
-        -0.28 - Math.sin(this.runPhase * 1.4) * 0.12;
-    }
-    this.activeRig.leftArm.rotation.set(
-      Math.sin(this.runPhase) * (isHamdi ? 0.22 : 0.12),
-      0,
-      -0.08,
-    );
-    this.activeRig.rightArm.rotation.set(
-      -Math.sin(this.runPhase) * (isHamdi ? 0.22 : 0.12),
-      0,
-      0.08,
-    );
-    this.activeRig.leftElbow.rotation.x = -0.32;
-    this.activeRig.rightElbow.rotation.x = -0.32;
-    this.activeRig.leftLeg.rotation.x = 0;
-    this.activeRig.rightLeg.rotation.x = 0;
-    this.activeRig.leftKnee.rotation.x = 0.06;
-    this.activeRig.rightKnee.rotation.x = 0.06;
-    this.activeRig.auraMesh.visible = false;
-    this.activeRig.magnetRing.visible = false;
 
-    this.playerShadow.position.set(heroX, 0.02, heroZ);
-    this.playerShadow.scale.setScalar(1);
+    rig.root.position.set(heroX, 0, heroZ);
+    rig.root.rotation.set(0, Math.PI, 0);
+    rig.visual.visible = true;
+    rig.skateboard.visible = false;
+    rig.auraMesh.visible = false;
+    rig.magnetRing.visible = false;
+    rig.shieldMesh.visible = false;
+
+    if (dt <= 0) {
+      rig.visual.position.set(0, 0, 0);
+      rig.visual.rotation.set(0, 0.12, 0);
+      rig.visual.scale.set(1, 1, 1);
+      rig.torso.rotation.set(0, 0, 0);
+      rig.head.rotation.set(0, 0, 0);
+      rig.leftArm.rotation.set(0, 0, -0.14);
+      rig.rightArm.rotation.set(0, 0, 0.14);
+      rig.leftElbow.rotation.set(-0.32, 0, 0);
+      rig.rightElbow.rotation.set(-0.32, 0, 0);
+      rig.leftLeg.rotation.set(0, 0, 0);
+      rig.rightLeg.rotation.set(0, 0, 0);
+      rig.leftKnee.rotation.set(0.08, 0, 0);
+      rig.rightKnee.rotation.set(0.08, 0, 0);
+      this.playerShadow.position.set(heroX, 0.02, heroZ);
+      this.playerShadow.scale.setScalar(1);
+    } else {
+      this.runPhase += dt * 2.1;
+      this.titleAnimPhase += dt;
+      this.titleIdleTimer += dt;
+      if (this.titleIdleTimer >= this.titleIdleDuration) {
+        this.pickNextTitleIdleAnim();
+      }
+
+      const p = Math.min(1, this.titleIdleTimer / Math.max(0.01, this.titleIdleDuration));
+      const env = Math.min(1, p * 4.8) * Math.min(1, (1 - p) * 4.8);
+
+      let tVisualX = 0;
+      let tVisualY = Math.sin(this.runPhase * 1.4) * 0.014;
+      let tVisualRotX = 0;
+      let tVisualRotY = Math.sin(this.runPhase * 0.35) * 0.18;
+      let tVisualRotZ = 0;
+      let tScaleX = 1;
+      let tScaleY = 1;
+
+      let tTorsoX = 0.02;
+      let tTorsoY = 0;
+      let tTorsoZ = 0;
+      let tHeadX = 0;
+      let tHeadY = Math.sin(this.runPhase * 0.7) * 0.08;
+      let tHeadZ = 0;
+
+      let tLArmX = 0.05;
+      let tLArmY = 0;
+      let tLArmZ = -0.14;
+      let tRArmX = 0.05;
+      let tRArmY = 0;
+      let tRArmZ = 0.14;
+      let tLElbowX = -0.34;
+      let tRElbowX = -0.34;
+
+      let tLLegX = 0;
+      let tRLegX = 0;
+      let tLKneeX = 0.08;
+      let tRKneeX = 0.08;
+
+      let tLAntX = 0.22 + Math.sin(this.runPhase * 2.1) * 0.16;
+      let tRAntX = 0.22 + Math.cos(this.runPhase * 2.1) * 0.16;
+      let tLAntZ = 0.28 + Math.cos(this.runPhase * 1.6) * 0.1;
+      let tRAntZ = -0.28 - Math.sin(this.runPhase * 1.6) * 0.1;
+
+      if (this.titleIdleKind === 'walk_march') {
+        const w = this.titleAnimPhase * 6.4;
+        const swing = Math.sin(w) * env;
+        tVisualX = Math.sin(w * 0.5) * 0.045 * env;
+        tVisualY = Math.abs(Math.sin(w)) * (isHamdi ? 0.08 : 0.065) * env;
+        tVisualRotY = Math.sin(this.titleAnimPhase * 1.1) * 0.26;
+        tTorsoX = 0.08 * env;
+        tTorsoY = swing * 0.16;
+        tTorsoZ = -swing * 0.045;
+        tHeadY = -swing * 0.09 + Math.sin(this.titleAnimPhase * 1.6) * 0.06;
+        tHeadZ = isHamdi ? swing * 0.07 : 0;
+        tLLegX = swing * 0.65;
+        tRLegX = -swing * 0.65;
+        tLKneeX = 0.08 + Math.max(0, -Math.cos(w - 0.5)) * 0.72 * env;
+        tRKneeX = 0.08 + Math.max(0, Math.cos(w - 0.5)) * 0.72 * env;
+        tLArmX = -swing * 0.72 - 0.06;
+        tRArmX = swing * 0.72 - 0.06;
+        tLArmZ = -0.14;
+        tRArmZ = 0.14;
+        tLElbowX = -0.68 - Math.max(0, -swing) * 0.36 * env;
+        tRElbowX = -0.68 - Math.max(0, swing) * 0.36 * env;
+        tLAntX = 0.28 + Math.sin(w * 1.5) * 0.24;
+        tRAntX = 0.28 - Math.sin(w * 1.5) * 0.24;
+      } else if (this.titleIdleKind === 'joy_jump') {
+        const acrobatSpin = ['hamdi', 'kaan', 'arda', 'elif', 'derya'].includes(
+          this.characterId,
+        );
+        if (p < 0.22) {
+          const c = Math.sin((p / 0.22) * Math.PI * 0.5);
+          tVisualY = -0.02 * c;
+          tScaleX = 1 + 0.065 * c;
+          tScaleY = 1 - 0.085 * c;
+          tTorsoX = 0.16 * c;
+          tLLegX = -0.32 * c;
+          tRLegX = -0.32 * c;
+          tLKneeX = 0.64 * c + 0.08;
+          tRKneeX = 0.64 * c + 0.08;
+          tLArmX = 0.42 * c;
+          tRArmX = 0.42 * c;
+          tLArmZ = -0.22;
+          tRArmZ = 0.22;
+          tLElbowX = -0.45;
+          tRElbowX = -0.45;
+        } else if (p <= 0.72) {
+          const air = (p - 0.22) / 0.5;
+          const arc = Math.sin(air * Math.PI);
+          tVisualY = arc * (isHamdi ? 1.02 : 0.9);
+          tScaleX = 1 - 0.055 * arc;
+          tScaleY = 1 + 0.07 * arc;
+          tVisualRotX = -0.08 * arc;
+          tVisualRotY = acrobatSpin
+            ? air * Math.PI * 2
+            : Math.sin(air * Math.PI) * 0.32;
+          tTorsoX = -0.08 * arc;
+          tHeadX = -0.1 * arc;
+          tLArmX = -2.28 * arc;
+          tRArmX = -2.28 * arc;
+          tLArmZ = -0.14 - 0.44 * arc;
+          tRArmZ = 0.14 + 0.44 * arc;
+          tLElbowX = -0.35;
+          tRElbowX = -0.35;
+          tLLegX = -0.32 * arc;
+          tRLegX = 0.18 * arc;
+          tLKneeX = 0.08 + 0.92 * arc;
+          tRKneeX = 0.08 + 0.52 * arc;
+          tLAntX = -0.15 + Math.sin(air * Math.PI * 2) * 0.2;
+          tRAntX = -0.15 + Math.cos(air * Math.PI * 2) * 0.2;
+        } else {
+          const land = Math.sin(((p - 0.72) / 0.28) * Math.PI);
+          tVisualY = -0.02 * land;
+          tScaleX = 1 + 0.06 * land;
+          tScaleY = 1 - 0.08 * land;
+          tTorsoX = 0.14 * land;
+          tLLegX = -0.26 * land;
+          tRLegX = -0.26 * land;
+          tLKneeX = 0.08 + 0.56 * land;
+          tRKneeX = 0.08 + 0.56 * land;
+          tLArmX = 0.16 * land;
+          tRArmX = 0.16 * land;
+        }
+      } else if (this.titleIdleKind === 'dance_groove') {
+        const g = this.titleAnimPhase * 5.4;
+        const bounce = (1 - Math.cos(g * 2)) * 0.5 * env;
+        const sway = Math.sin(g) * env;
+        tVisualX = sway * 0.085;
+        tVisualY = Math.max(0, Math.sin(g * 2)) * 0.065 * env;
+        tVisualRotY = Math.sin(g * 0.5) * 0.34;
+        tVisualRotZ = -sway * 0.05;
+        tTorsoX = 0.05 + bounce * 0.08;
+        tTorsoY = sway * 0.26;
+        tTorsoZ = -sway * 0.12;
+        tHeadX = -bounce * 0.09;
+        tHeadY = -sway * 0.12;
+        tHeadZ = sway * 0.15;
+        tLArmX = (-1.15 + Math.sin(g) * 0.65) * env;
+        tRArmX = (-1.15 - Math.sin(g) * 0.65) * env;
+        tLArmZ = -0.12 - (0.36 + Math.cos(g) * 0.22) * env;
+        tRArmZ = 0.12 + (0.36 - Math.cos(g) * 0.22) * env;
+        tLElbowX = -0.38 - (0.62 + Math.sin(g * 2) * 0.32) * env;
+        tRElbowX = -0.38 - (0.62 - Math.sin(g * 2) * 0.32) * env;
+        tLLegX = -Math.max(0, sway) * 0.38;
+        tRLegX = -Math.max(0, -sway) * 0.38;
+        tLKneeX = 0.12 + bounce * 0.34 + Math.max(0, sway) * 0.35;
+        tRKneeX = 0.12 + bounce * 0.34 + Math.max(0, -sway) * 0.35;
+        tLAntX = 0.2 + Math.sin(g * 2) * 0.35;
+        tRAntX = 0.2 + Math.cos(g * 2) * 0.35;
+        tLAntZ = 0.34 + Math.sin(g) * 0.2;
+        tRAntZ = -0.34 + Math.sin(g) * 0.2;
+      } else if (this.titleIdleKind === 'wave_greet') {
+        const wave = Math.sin(this.titleAnimPhase * 8.4) * env;
+        const bob = Math.abs(Math.sin(this.titleAnimPhase * 4.2)) * env;
+        tVisualY = bob * 0.05;
+        tVisualRotY = Math.sin(this.titleAnimPhase * 1.4) * 0.16;
+        tTorsoZ = -0.06 * env;
+        tHeadY = Math.sin(this.titleAnimPhase * 2.4) * 0.12 * env;
+        tHeadZ = 0.12 * env;
+        tRArmX = -2.22 * env;
+        tRArmZ = 0.14 + 0.42 * env + wave * 0.24;
+        tRElbowX = -0.34 - 0.42 * env + wave * 0.32;
+        tLArmX = 0.08 * env;
+        tLArmZ = -0.2;
+        tLElbowX = -0.38;
+        tLKneeX = 0.08 + bob * 0.15;
+        tRKneeX = 0.08 + bob * 0.15;
+        tLAntX = 0.18 + wave * 0.22;
+        tRAntX = 0.18 - wave * 0.22;
+      } else {
+        // idle_breathe
+        const br = Math.sin(this.titleAnimPhase * 2.6);
+        tVisualY = (br * 0.5 + 0.5) * 0.022;
+        tVisualRotY = Math.sin(this.titleAnimPhase * 1.1) * 0.2;
+        tHeadY = Math.sin(this.titleAnimPhase * 1.5) * 0.14;
+        tHeadZ = Math.cos(this.titleAnimPhase * 1.2) * 0.05;
+        tLArmX = br * 0.08;
+        tRArmX = -br * 0.08;
+        tLElbowX = -0.32 - br * 0.06;
+        tRElbowX = -0.32 + br * 0.06;
+      }
+
+      const jLambda = this.titleIdleKind === 'joy_jump' ? 14 : 11;
+      const yLambda = this.titleIdleKind === 'joy_jump' ? 18 : 12;
+
+      rig.visual.position.x = THREE.MathUtils.damp(rig.visual.position.x, tVisualX, jLambda, dt);
+      rig.visual.position.y = THREE.MathUtils.damp(rig.visual.position.y, tVisualY, yLambda, dt);
+      rig.visual.rotation.x = THREE.MathUtils.damp(rig.visual.rotation.x, tVisualRotX, jLambda, dt);
+      if (this.titleIdleKind === 'joy_jump' && Math.abs(tVisualRotY) > Math.PI * 0.9) {
+        rig.visual.rotation.y = tVisualRotY;
+      } else {
+        rig.visual.rotation.y = THREE.MathUtils.damp(
+          ((rig.visual.rotation.y + Math.PI) % (Math.PI * 2)) - Math.PI,
+          tVisualRotY,
+          9,
+          dt,
+        );
+      }
+      rig.visual.rotation.z = THREE.MathUtils.damp(rig.visual.rotation.z, tVisualRotZ, jLambda, dt);
+      rig.visual.scale.set(
+        THREE.MathUtils.damp(rig.visual.scale.x, tScaleX, 14, dt),
+        THREE.MathUtils.damp(rig.visual.scale.y, tScaleY, 14, dt),
+        THREE.MathUtils.damp(rig.visual.scale.z, tScaleX, 14, dt),
+      );
+
+      rig.torso.rotation.x = THREE.MathUtils.damp(rig.torso.rotation.x, tTorsoX, jLambda, dt);
+      rig.torso.rotation.y = THREE.MathUtils.damp(rig.torso.rotation.y, tTorsoY, jLambda, dt);
+      rig.torso.rotation.z = THREE.MathUtils.damp(rig.torso.rotation.z, tTorsoZ, jLambda, dt);
+
+      rig.head.rotation.x = THREE.MathUtils.damp(rig.head.rotation.x, tHeadX, jLambda, dt);
+      rig.head.rotation.y = THREE.MathUtils.damp(rig.head.rotation.y, tHeadY, jLambda, dt);
+      rig.head.rotation.z = THREE.MathUtils.damp(rig.head.rotation.z, tHeadZ, jLambda, dt);
+
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, tLArmX, jLambda, dt);
+      rig.leftArm.rotation.y = THREE.MathUtils.damp(rig.leftArm.rotation.y, tLArmY, jLambda, dt);
+      rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, tLArmZ, jLambda, dt);
+
+      rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, tRArmX, jLambda, dt);
+      rig.rightArm.rotation.y = THREE.MathUtils.damp(rig.rightArm.rotation.y, tRArmY, jLambda, dt);
+      rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, tRArmZ, jLambda, dt);
+
+      rig.leftElbow.rotation.x = THREE.MathUtils.damp(rig.leftElbow.rotation.x, tLElbowX, jLambda, dt);
+      rig.rightElbow.rotation.x = THREE.MathUtils.damp(rig.rightElbow.rotation.x, tRElbowX, jLambda, dt);
+
+      rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, tLLegX, jLambda, dt);
+      rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, tRLegX, jLambda, dt);
+      rig.leftKnee.rotation.x = THREE.MathUtils.damp(rig.leftKnee.rotation.x, tLKneeX, jLambda, dt);
+      rig.rightKnee.rotation.x = THREE.MathUtils.damp(rig.rightKnee.rotation.x, tRKneeX, jLambda, dt);
+
+      if (rig.leftAntenna && rig.rightAntenna) {
+        rig.leftAntenna.rotation.x = THREE.MathUtils.damp(rig.leftAntenna.rotation.x, tLAntX, 12, dt);
+        rig.rightAntenna.rotation.x = THREE.MathUtils.damp(rig.rightAntenna.rotation.x, tRAntX, 12, dt);
+        rig.leftAntenna.rotation.z = THREE.MathUtils.damp(rig.leftAntenna.rotation.z, tLAntZ, 12, dt);
+        rig.rightAntenna.rotation.z = THREE.MathUtils.damp(rig.rightAntenna.rotation.z, tRAntZ, 12, dt);
+      }
+
+      const shadowScale = Math.max(0.45, 1 - Math.max(0, rig.visual.position.y) * 0.42);
+      this.playerShadow.position.set(heroX + rig.visual.position.x, 0.02, heroZ);
+      this.playerShadow.scale.setScalar(shadowScale);
+      (this.playerShadow.material as THREE.MeshBasicMaterial).opacity = 0.54 * shadowScale;
+    }
 
     this.textures.seaWaterTex.offset.y -= dt * 0.08;
     this.textures.seaWaterBump.offset.y -= dt * 0.08;
 
     if (isPortrait) {
-      this.camera.position.set(0, 1.9, 6.8);
-      this.camera.lookAt(0, 0.3, 0);
+      this.camera.position.set(0, 1.58, 6.25);
+      this.camera.lookAt(0, 1.02, heroZ);
     } else {
-      this.camera.position.set(0.35, 2.05, 5.45);
-      this.camera.lookAt(0.45, 1.15, 0.5);
+      this.camera.position.set(0, 1.52, 4.95);
+      this.camera.lookAt(0, 1.06, heroZ);
     }
   }
 
@@ -2272,6 +2894,31 @@ export class RunnerEngine {
       return;
     }
 
+    if (this.isLevelCompleting) {
+      this.levelCompleteTimer -= dt;
+      this.levelConfettiCooldown -= dt;
+      if (this.levelConfettiCooldown <= 0) {
+        this.levelConfettiCooldown = 0.14;
+        const confettiColors = [0xfbbf24, 0x34d399, 0xf43f5e, 0x38bdf8, 0xc084fc];
+        const c = confettiColors[Math.floor(Math.random() * confettiColors.length)];
+        this.spawnBurst(
+          this.playerX + (Math.random() - 0.5) * 3.5,
+          this.playerY + 2.2,
+          -0.6,
+          14,
+          c,
+          6.8,
+        );
+      }
+      this.runPhase += dt * 4;
+      this.syncCharacterTransform(0);
+      this.updateCamera(dt);
+      if (this.levelCompleteTimer <= 0) {
+        this.finalizeLevelComplete();
+      }
+      return;
+    }
+
     const char = getCharacterConfig(this.characterId);
 
     // 1. Speed & Speed Boost Pad & Stumble Recovery & Distance & Score
@@ -2287,13 +2934,18 @@ export class RunnerEngine {
     if (this.stumbleGraceCooldown > 0) {
       this.stumbleGraceCooldown = Math.max(0, this.stumbleGraceCooldown - dt);
     }
+    if (this.storyIntroBannerTimer > 0) {
+      this.storyIntroBannerTimer = Math.max(0, this.storyIntroBannerTimer - dt);
+    }
 
     this.skateboardState = stepSkateboardState(this.skateboardState, dt);
     const isSkateActive = this.skateboardState.activeTimer > 0;
     const boardCfg = getEquippedSkateboardConfig(this.marketState.equippedSkateboard);
     const specialMods = getActiveSpecialModifiers(this.marketState);
 
-    const baseSpeed = computeRunSpeed(this.distance);
+    const baseSpeed =
+      computeRunSpeed(this.distance) *
+      (this.playMode === 'story' ? this.activeLevelConfig.speedMultiplier : 1.0);
     let targetSpeed = baseSpeed;
     if (this.speedBoostTimer > 0) {
       targetSpeed += 10.5;
@@ -2319,11 +2971,37 @@ export class RunnerEngine {
     );
     this.score += travel * 2.5 * effectiveMult;
 
-    // Step Police & Dog Chase state (clean speed gradually opens gap until off-screen)
+    // Story Mode Time Trial countdown
+    if (
+      this.playMode === 'story' &&
+      this.activeLevelConfig.mode === 'time_trial'
+    ) {
+      this.storyTimeRemaining = Math.max(0, this.storyTimeRemaining - dt);
+      if (this.storyTimeRemaining <= 0) {
+        this.storyTimeExpired = true;
+        this.sound.playCrash();
+        this.finishGameOver();
+        return;
+      }
+    }
+
+    // Step Police & Dog Chase state (more aggressive in Polis & Köpekten Kaçış mode)
     this.chaseState = stepChaseState(this.chaseState, dt, {
       speedBoostActive: this.speedBoostTimer > 0,
       donerActive: this.powerTimers.doner > 0,
     });
+    if (
+      this.playMode === 'story' &&
+      this.activeLevelConfig.mode === 'chase' &&
+      this.speedBoostTimer <= 0 &&
+      this.powerTimers.doner <= 0
+    ) {
+      this.chaseState = {
+        ...this.chaseState,
+        gapMeters: Math.max(1.35, this.chaseState.gapMeters - 0.36 * dt),
+        alertTimer: Math.max(this.chaseState.alertTimer, 1.5),
+      };
+    }
     if (this.chaseState.gapMeters < 4.5) {
       this.chaseStepTimer -= dt;
       if (this.chaseStepTimer <= 0) {
@@ -2406,15 +3084,25 @@ export class RunnerEngine {
       }
     }
     // Smooth warm dimmed tunnel lighting when running inside Alt Geçit / Tünel
+    const targetSun = insideTunnel
+      ? 0.72
+      : this.playMode === 'story'
+        ? this.activeTheme.sunIntensity
+        : 2.15;
+    const targetHemi = insideTunnel
+      ? 0.56
+      : this.playMode === 'story'
+        ? this.activeTheme.hemiIntensity
+        : 0.88;
     this.dirLight.intensity = THREE.MathUtils.damp(
       this.dirLight.intensity,
-      insideTunnel ? 0.72 : 2.15,
+      targetSun,
       9,
       dt,
     );
     this.hemiLight.intensity = THREE.MathUtils.damp(
       this.hemiLight.intensity,
-      insideTunnel ? 0.56 : 0.88,
+      targetHemi,
       9,
       dt,
     );
@@ -2432,7 +3120,7 @@ export class RunnerEngine {
       }
     }
 
-    // 5. Player Lane, Surface Height (Overpasses + Bridges), Jump Gravity & Flip
+    // 5. Player Lane, Surface & Wall Bounds (Overpasses + Ramps + Bridges), Jump Gravity & Flip
     const targetX = LANE_X_POSITIONS[this.targetLane];
     const laneLambda =
       14 * char.laneSwitchSpeedMultiplier * (isSkateActive ? 1.25 : 1);
@@ -2453,13 +3141,63 @@ export class RunnerEngine {
       dt,
     );
 
-    const floorY = computeSurfaceHeightAt(
-      this.playerX,
-      this.playerY,
-      this.activeOverpassesBuf,
-      this.activeBridgesBuf,
-    );
+    const wallRes = resolveSurfaceAndWallBounds({
+      playerX: this.playerX,
+      playerY: this.playerY,
+      playerVy: this.playerVy,
+      playerHeight: this.slideTimer > 0 && this.isGrounded ? 0.68 : 1.72,
+      targetLane: this.targetLane,
+      overpasses: this.activeOverpassesBuf,
+      bridges: this.activeBridgesBuf,
+    });
+    this.playerX = wallRes.playerX;
+    this.playerY = wallRes.playerY;
+    this.playerVy = wallRes.playerVy;
+    this.targetLane = wallRes.targetLane;
+    const floorY = wallRes.floorY;
     this.currentFloorY = floorY;
+
+    // Parkour Mode: count clean overpass top-deck, underpass tunnel, & raised bridge runs
+    if (this.playMode === 'story' && this.activeLevelConfig.mode === 'parkour') {
+      for (const ov of this.overpassPool) {
+        if (
+          ov.active &&
+          !this.countedOverpasses.has(ov) &&
+          this.playerY >= ov.deckHeight - 0.35 &&
+          ov.z >= -6.5 &&
+          ov.z <= 6.5
+        ) {
+          this.countedOverpasses.add(ov);
+          this.storyParkourCount++;
+          this.emitPickupToast('+Üst Geçit Parkuru!', '#34d399');
+        }
+      }
+      for (const tun of this.underpassPool) {
+        if (
+          tun.active &&
+          !this.countedUnderpasses.has(tun) &&
+          tun.z >= -6 &&
+          tun.z <= 6
+        ) {
+          this.countedUnderpasses.add(tun);
+          this.storyParkourCount++;
+          this.emitPickupToast('+Alt Geçit Geçişi!', '#34d399');
+        }
+      }
+      for (const br of this.bridgePool) {
+        if (
+          br.active &&
+          !this.countedBridges.has(br) &&
+          this.playerY >= br.raisedHeight - 0.35 &&
+          br.z >= -6 &&
+          br.z <= 6
+        ) {
+          this.countedBridges.add(br);
+          this.storyParkourCount++;
+          this.emitPickupToast('+Taş Köprü Geçişi!', '#34d399');
+        }
+      }
+    }
 
     if (this.jumpBufferTimer > 0) {
       this.jumpBufferTimer -= dt;
@@ -2691,6 +3429,9 @@ export class RunnerEngine {
           this.squashY = 1.28;
           const trampPts = 60 * effectiveMult;
           this.score += trampPts;
+          if (this.playMode === 'story' && this.activeLevelConfig.mode === 'parkour') {
+            this.storyParkourCount++;
+          }
           this.sound.playTrampolineBounce();
           this.emitPickupToast(`Süper Zıplama! +${trampPts}`, '#22d3ee');
           this.spawnBurst(this.playerX, 0.45, 0, 14, 0x22d3ee, 6.2);
@@ -2725,6 +3466,39 @@ export class RunnerEngine {
           obs.mesh.visible = false;
         }
         continue;
+      }
+
+      if (obs.speedOffset > 0) {
+        // Prevent moving dolmuş from driving through overpasses, underpasses, bridges, or finish arch
+        let shouldBrake = false;
+        for (const ov of this.overpassPool) {
+          if (ov.active && obs.z >= ov.z - 22 && obs.z <= ov.z - 6) {
+            shouldBrake = true;
+            break;
+          }
+        }
+        if (!shouldBrake) {
+          for (const tun of this.underpassPool) {
+            if (tun.active && obs.z >= tun.z - 24 && obs.z <= tun.z - 10) {
+              shouldBrake = true;
+              break;
+            }
+          }
+        }
+        if (!shouldBrake) {
+          for (const br of this.bridgePool) {
+            if (br.active && obs.z >= br.z - 23 && obs.z <= br.z - 9) {
+              shouldBrake = true;
+              break;
+            }
+          }
+        }
+        if (!shouldBrake && this.finishArchActive && obs.z >= this.finishArchZ - 26 && obs.z <= this.finishArchZ + 6) {
+          shouldBrake = true;
+        }
+        if (shouldBrake) {
+          obs.speedOffset = 0;
+        }
       }
 
       obs.z += travel + obs.speedOffset * dt;
@@ -2808,6 +3582,7 @@ export class RunnerEngine {
             this.hitstopTimer = 0.065;
             this.isDying = true;
             this.dyingTimer = 0.55;
+            this.sound.stopRunMusic(0.45);
             this.sound.playCrash();
             this.sound.playPoliceWhistle();
             this.sound.playDogBark();
@@ -2815,6 +3590,7 @@ export class RunnerEngine {
             break;
           } else {
             obs.nearMissAwarded = true;
+            this.storyStumblesCount++;
             this.stumbleGraceCooldown = 0.55;
             this.stumbleWobbleTimer = 0.55;
             this.stumbleSlowTimer = 1.25;
@@ -2910,6 +3686,14 @@ export class RunnerEngine {
           this.spawnBurst(coin.x, coin.y, coin.z, 8, 0x34d399, 4.2);
           this.emitPickupToast(`+Künefe · +${pts}`, '#6ee7b7');
         }
+
+        if (
+          this.playMode === 'story' &&
+          this.activeLevelConfig.mode === 'collect' &&
+          coin.kind === this.activeLevelConfig.collectTarget
+        ) {
+          this.storyCollectCount++;
+        }
       }
     }
 
@@ -2959,6 +3743,38 @@ export class RunnerEngine {
               : '#fb7185';
         this.emitPickupToast(toastLabel, toastColor);
         this.spawnBurst(this.playerX, this.playerY + 1.0, 0, 14, burstColor, 5.5);
+      }
+    }
+
+    // 11.5 Story Mode Finish Arch Spawn & Crossing Check
+    if (this.playMode === 'story') {
+      const cfg = this.activeLevelConfig;
+      if (!this.finishArchActive) {
+        const readyToSpawnArch =
+          (cfg.mode === 'collect' && this.storyCollectCount >= cfg.targetCount) ||
+          (cfg.mode === 'parkour' && this.storyParkourCount >= cfg.targetCount) ||
+          ((cfg.mode === 'chase' || cfg.mode === 'time_trial') &&
+            this.distance >= cfg.targetDistance - 52);
+
+        if (readyToSpawnArch) {
+          const desiredZ =
+            cfg.mode === 'chase' || cfg.mode === 'time_trial'
+              ? Math.min(-36, -(cfg.targetDistance - this.distance))
+              : -52;
+          this.finishArchZ = this.findSafeFinishArchZ(desiredZ);
+          this.finishArchActive = true;
+          this.finishArchGroup.visible = true;
+          this.finishArchGroup.position.set(0, 0, this.finishArchZ);
+          this.clearFinishArchZone(this.finishArchZ);
+          this.emitPickupToast('Bitiş Kemeri Göründü! Koş!', '#34d399');
+        }
+      } else {
+        this.finishArchZ += travel;
+        this.finishArchGroup.position.z = this.finishArchZ;
+        if (this.finishArchZ >= 0) {
+          this.startLevelCompleteCelebration();
+          return;
+        }
       }
     }
 
@@ -3298,12 +4114,83 @@ export class RunnerEngine {
     }
   }
 
+  private startLevelCompleteCelebration(): void {
+    const cfg = this.activeLevelConfig;
+    this.isLevelCompleting = true;
+    this.levelCompleteTimer = 0.9;
+    this.levelConfettiCooldown = 0;
+    this.sound.stopRunMusic(0.5);
+    this.sound.playLevelComplete();
+
+    const confettiColors = [0xfbbf24, 0x34d399, 0xf43f5e, 0x38bdf8, 0xc084fc];
+    for (const c of confettiColors) {
+      this.spawnBurst(this.playerX, this.playerY + 1.8, -0.5, 16, c, 7.2);
+    }
+
+    const stars = computeLevelStars({
+      stumbles: this.storyStumblesCount,
+      timeRemainingSeconds:
+        cfg.mode === 'time_trial' ? this.storyTimeRemaining : null,
+      timeTotalSeconds:
+        cfg.mode === 'time_trial' ? cfg.timeLimitSeconds : null,
+    });
+
+    const bonusAndChest = cfg.completionBonusGold + cfg.milestoneChestGold;
+    this.marketState = addGoldToVault(this.marketState, bonusAndChest);
+    let milestoneShieldGranted = false;
+    if (cfg.level % 10 === 0 && this.marketState.starterShieldCharges < 3) {
+      this.marketState = saveMarketState({
+        ...this.marketState,
+        starterShieldCharges: this.marketState.starterShieldCharges + 1,
+      });
+      milestoneShieldGranted = true;
+    }
+    this.callbacks.onMarketStateChange?.(this.marketState);
+
+    const progress = saveStoryLevelResult(cfg.level, stars);
+    saveBestScore(Math.round(this.score));
+
+    this.pendingLevelSummary = {
+      level: cfg.level,
+      themeName: cfg.theme.name,
+      modeTitle: cfg.modeTitle,
+      stars,
+      score: Math.round(this.score),
+      distance: Math.round(this.distance),
+      coinsCollected: this.coins,
+      completionBonusGold: cfg.completionBonusGold,
+      milestoneChestGold: cfg.milestoneChestGold,
+      milestoneShieldGranted,
+      totalGoldEarned: this.coins + bonusAndChest,
+      vaultGold: this.marketState.vaultGold,
+      nextLevelUnlocked: progress.acikBolum,
+      hasNextLevel: cfg.level < TOTAL_STORY_LEVELS,
+    };
+    this.emitHud();
+  }
+
+  private finalizeLevelComplete(): void {
+    this.isLevelCompleting = false;
+    this.gameState = 'level_complete';
+    this.policeRig.root.visible = false;
+    this.policeDogRig.root.visible = false;
+    this.policeShadow.visible = false;
+    this.policeDogShadow.visible = false;
+    if (this.pendingLevelSummary) {
+      this.callbacks.onLevelComplete?.(this.pendingLevelSummary);
+    }
+  }
+
   private finishGameOver(): void {
+    this.sound.stopRunMusic(0.4);
     this.gameState = 'gameover';
     const finalScore = Math.round(this.score);
     const { bestScore, isNewBest } = saveBestScore(finalScore);
     this.emitHud();
     this.callbacks.onGameOver({
+      playMode: this.playMode,
+      level: this.playMode === 'story' ? this.storyLevel : undefined,
+      timeExpired: this.storyTimeExpired,
       score: finalScore,
       bestScore,
       isNewBest,
@@ -3311,7 +4198,7 @@ export class RunnerEngine {
       vaultGold: this.marketState.vaultGold,
       distance: Math.round(this.distance),
       characterId: this.characterId,
-      regionId: this.regionId,
+      regionId: this.activeBaseRegion,
       caughtByPolice: this.caughtByPolice,
     });
   }
@@ -3326,6 +4213,49 @@ export class RunnerEngine {
     this.pickupToastTimer = 1.4;
     this.hudSyncTimer = 0;
     this.emitHud();
+  }
+
+  private buildHudLevelGoal(): HudLevelGoal | null {
+    if (this.playMode !== 'story') return null;
+    const cfg = this.activeLevelConfig;
+    let progressCurrent = 0;
+    const progressTarget = cfg.targetCount;
+    let goalText = cfg.goalLabel;
+
+    if (cfg.mode === 'collect') {
+      progressCurrent = Math.min(cfg.targetCount, this.storyCollectCount);
+      const itemLabel =
+        cfg.collectTarget === 'gold_coin'
+          ? 'Altın'
+          : cfg.collectTarget === 'kebab_meat'
+            ? 'Et Şiş'
+            : 'Künefe';
+      goalText = `${progressCurrent} / ${cfg.targetCount} ${itemLabel}`;
+    } else if (cfg.mode === 'parkour') {
+      progressCurrent = Math.min(cfg.targetCount, this.storyParkourCount);
+      goalText = `${progressCurrent} / ${cfg.targetCount} Akrobasi`;
+    } else {
+      progressCurrent = Math.min(cfg.targetDistance, Math.round(this.distance));
+      goalText = `${progressCurrent} / ${cfg.targetDistance} m`;
+    }
+
+    return {
+      level: cfg.level,
+      themeName: cfg.theme.name,
+      mode: cfg.mode,
+      modeTitle: cfg.modeTitle,
+      goalText,
+      progressCurrent,
+      progressTarget,
+      timeRemainingSeconds:
+        cfg.mode === 'time_trial'
+          ? Number(this.storyTimeRemaining.toFixed(1))
+          : null,
+      timeTotalSeconds: cfg.mode === 'time_trial' ? cfg.timeLimitSeconds : null,
+      finishArchSpawned: this.finishArchActive,
+      showIntroBanner: this.storyIntroBannerTimer > 0,
+      accentHex: cfg.theme.accentHex,
+    };
   }
 
   private emitHud(): void {
@@ -3360,6 +4290,8 @@ export class RunnerEngine {
     );
 
     this.callbacks.onHudUpdate({
+      playMode: this.playMode,
+      levelGoal: this.buildHudLevelGoal(),
       score: Math.round(this.score),
       distance: Math.round(this.distance),
       coins: this.coins,
@@ -3380,6 +4312,8 @@ export class RunnerEngine {
       pickupToast: this.activePickupToast,
       culturalCard: this.activeCulturalCard,
       monumentCard: this.activeMonumentCard,
+      musicTrackTitle: this.sound.getCurrentMusicTrack()?.title ?? null,
+      musicTrackSeq: this.sound.getMusicChangeSeq(),
     });
   }
 
@@ -3405,6 +4339,13 @@ export class RunnerEngine {
     }
 
     if (this.gameState !== 'playing') return;
+    this.sound.unlock();
+
+    if (code === 'KeyN') {
+      this.sound.skipMusicTrack();
+      this.emitHud();
+      return;
+    }
 
     if (code === 'ArrowLeft' || code === 'KeyA') {
       e.preventDefault();
@@ -3430,6 +4371,9 @@ export class RunnerEngine {
 
   private handleTouchStart = (e: TouchEvent): void => {
     if (e.touches.length === 0) return;
+    if (this.gameState === 'playing') {
+      this.sound.unlock();
+    }
     this.touchStartX = e.touches[0].clientX;
     this.touchStartY = e.touches[0].clientY;
     this.touchHandled = false;
@@ -3525,6 +4469,8 @@ export class RunnerEngine {
     canvas.removeEventListener('dblclick', this.handleDblClick);
     this.resizeObserver?.disconnect();
 
+    this.sound.setOnMusicTrackChange(undefined);
+    this.sound.dispose();
     this.textures.dispose();
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.Points).isPoints) {

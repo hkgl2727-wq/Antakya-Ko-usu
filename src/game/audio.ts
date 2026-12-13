@@ -1,8 +1,15 @@
+import {
+  ShuffledMusicPlayer,
+  type MusicTrackMeta,
+  type NowPlayingEvent,
+} from './music';
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private coinPitchStep = 0;
   private lastCoinTime = 0;
+  private music = new ShuffledMusicPlayer();
 
   public isMuted(): boolean {
     return this.muted;
@@ -10,11 +17,60 @@ export class SoundEngine {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.music.setMuted(muted);
   }
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    this.music.setMuted(this.muted);
     return this.muted;
+  }
+
+  public setOnMusicTrackChange(cb?: (event: NowPlayingEvent) => void): void {
+    this.music.setOnTrackChange(cb);
+  }
+
+  public startRunMusic(): MusicTrackMeta | null {
+    this.unlock();
+    return this.music.startRunMusic();
+  }
+
+  public pauseRunMusic(): void {
+    this.music.pause();
+  }
+
+  public resumeRunMusic(): void {
+    this.unlock();
+    this.music.resume();
+  }
+
+  public stopRunMusic(fadeSec = 0.45): void {
+    this.music.stopWithFade(fadeSec);
+  }
+
+  public skipMusicTrack(): MusicTrackMeta | null {
+    this.unlock();
+    return this.music.skipToNext();
+  }
+
+  public updateMusic(dt: number): void {
+    this.music.update(dt);
+  }
+
+  public getCurrentMusicTrack(): MusicTrackMeta | null {
+    return this.music.getCurrentTrack();
+  }
+
+  public getMusicChangeSeq(): number {
+    return this.music.getChangeSeq();
+  }
+
+  public dispose(): void {
+    this.music.dispose();
+    if (this.ctx) {
+      void this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
   }
 
   public unlock(): void {
@@ -31,6 +87,7 @@ export class SoundEngine {
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
+    this.music.unlock();
   }
 
   private ensureContext(): AudioContext | null {
@@ -406,5 +463,27 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.27);
   }
+
+  public playLevelComplete(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === notes.length - 1 ? 'sine' : 'triangle';
+      const t = now + idx * 0.075;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
 }
+
 

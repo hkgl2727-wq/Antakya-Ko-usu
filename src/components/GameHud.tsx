@@ -1,4 +1,5 @@
-import { Pause, Volume2, VolumeX } from 'lucide-react';
+import { Music, Pause, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import type { HudSnapshot } from '../game/types';
 
 interface GameHudProps {
@@ -6,6 +7,7 @@ interface GameHudProps {
   isMuted: boolean;
   onPause: () => void;
   onToggleMute: () => void;
+  onSkipTrack: () => void;
 }
 
 export function GameHud({
@@ -13,7 +15,30 @@ export function GameHud({
   isMuted,
   onPause,
   onToggleMute,
+  onSkipTrack,
 }: GameHudProps) {
+  const [visibleTrackSeq, setVisibleTrackSeq] = useState<number>(0);
+
+  useEffect(() => {
+    const seq = hud.musicTrackSeq ?? 0;
+    if (!seq || !hud.musicTrackTitle || isMuted) {
+      setVisibleTrackSeq(0);
+      return;
+    }
+    setVisibleTrackSeq(seq);
+    const timer = window.setTimeout(() => {
+      setVisibleTrackSeq((cur) => (cur === seq ? 0 : cur));
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [hud.musicTrackSeq, hud.musicTrackTitle, isMuted]);
+
+  const showNowPlaying =
+    !isMuted &&
+    !hud.monumentCard &&
+    !hud.culturalCard &&
+    Boolean(hud.musicTrackTitle) &&
+    visibleTrackSeq > 0 &&
+    visibleTrackSeq === (hud.musicTrackSeq ?? 0);
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
       {/* Top Perimeter Cluster */}
@@ -190,6 +215,55 @@ export function GameHud({
             </div>
           </div>
 
+          {hud.playMode === 'story' && hud.levelGoal && (
+            <div
+              data-testid="level-goal-hud"
+              className="min-w-[164px] rounded-lg border border-emerald-400/45 px-3 py-2 shadow-lg"
+              style={{ backgroundColor: 'rgba(17, 24, 22, 0.88)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                  Bölüm {hud.levelGoal.level} · {hud.levelGoal.modeTitle}
+                </span>
+                {hud.levelGoal.timeRemainingSeconds !== null && (
+                  <span
+                    className={`text-xs font-black tabular-nums ${
+                      hud.levelGoal.timeRemainingSeconds <= 8
+                        ? 'text-rose-400'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {hud.levelGoal.timeRemainingSeconds.toFixed(1)}sn
+                  </span>
+                )}
+              </div>
+              <div className="font-display mt-0.5 text-sm font-black text-white tabular-nums">
+                {hud.levelGoal.finishArchSpawned
+                  ? 'Bitiş Kemeri Önde!'
+                  : hud.levelGoal.goalText}
+              </div>
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                <div
+                  className="h-full transition-all duration-100"
+                  style={{
+                    width: `${Math.round(
+                      Math.max(
+                        4,
+                        Math.min(
+                          100,
+                          (hud.levelGoal.progressCurrent /
+                            Math.max(1, hud.levelGoal.progressTarget)) *
+                            100,
+                        ),
+                      ),
+                    )}%`,
+                    backgroundColor: hud.levelGoal.accentHex,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {hud.starterShieldActive && (
             <div
               data-testid="shield-hud"
@@ -211,9 +285,25 @@ export function GameHud({
           )}
         </div>
 
-        {/* Top-Right: Mute & Pause Icon Buttons + Monument/Cultural Cards */}
+        {/* Top-Right: Next Music, Mute & Pause Icon Buttons + Monument/Cultural Cards */}
         <div className="flex flex-col items-end gap-2.5">
           <div className="pointer-events-auto flex items-center gap-2">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="skip-music-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSkipTrack();
+              }}
+              aria-label="Sonraki Müzik [N]"
+              title="Sonraki Müzik"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border border-amber-200/30 text-amber-100 shadow-lg transition-colors hover:border-amber-300 hover:text-white"
+              style={{ backgroundColor: 'rgba(22, 16, 11, 0.84)' }}
+            >
+              <SkipForward className="h-5 w-5 text-emerald-300" />
+            </button>
+
             <button
               type="button"
               tabIndex={-1}
@@ -246,6 +336,20 @@ export function GameHud({
               <Pause className="h-5 w-5" />
             </button>
           </div>
+
+          {showNowPlaying && (
+            <div
+              key={hud.musicTrackSeq}
+              data-testid="now-playing-toast"
+              className="flex max-w-[230px] items-center gap-1.5 rounded-lg border border-emerald-400/35 px-2.5 py-1 shadow-lg"
+              style={{ backgroundColor: 'rgba(17, 24, 22, 0.86)' }}
+            >
+              <Music className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+              <span className="truncate text-[11px] font-bold text-emerald-100">
+                {hud.musicTrackTitle}
+              </span>
+            </div>
+          )}
 
           {/* Mekan Kartı (3 seconds when passing beside a Hatay landmark) */}
           {hud.monumentCard && (
@@ -300,6 +404,29 @@ export function GameHud({
           )}
         </div>
       </div>
+
+      {/* Story Level Mission Intro Banner (first 3.4s of level) */}
+      {hud.playMode === 'story' &&
+        hud.levelGoal &&
+        hud.levelGoal.showIntroBanner &&
+        !hud.nearMiss &&
+        !hud.pickupToast && (
+          <div
+            data-testid="mission-intro-banner"
+            className="fixed left-1/2 top-28 z-25 w-[min(92vw,420px)] -translate-x-1/2 rounded-xl border border-amber-300/45 px-4 py-2.5 text-center shadow-2xl sm:top-24"
+            style={{ backgroundColor: 'rgba(20, 14, 10, 0.90)' }}
+          >
+            <div className="text-[11px] font-black uppercase tracking-widest text-amber-300">
+              Bölüm {hud.levelGoal.level} · {hud.levelGoal.themeName}
+            </div>
+            <div className="font-display mt-0.5 text-base font-black text-white sm:text-lg">
+              {hud.levelGoal.modeTitle}
+            </div>
+            <div className="mt-0.5 text-xs font-bold text-emerald-300">
+              Hedef: {hud.levelGoal.goalText}
+            </div>
+          </div>
+        )}
 
       {/* Transient Near-Miss Notification ("Kıl Payı! +50") */}
       {hud.nearMiss && (

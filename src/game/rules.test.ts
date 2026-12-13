@@ -39,16 +39,26 @@ import {
   getEquippedSkateboardConfig,
   loadMarketState,
   purchaseMarketItem,
+  computeLevelStars,
+  getLevelConfig,
+  getStoryThemeForLevel,
+  loadStoryProgress,
+  resolveSurfaceAndWallBounds,
+  saveStoryLevelResult,
   stepChaseState,
   stepSkateboardState,
+  STORY_STARS_STORAGE_KEY,
+  STORY_UNLOCKED_STORAGE_KEY,
 } from './rules';
 import {
   BASE_FOV,
   BASE_RUN_SPEED,
+  CHARACTERS,
   LANE_X_POSITIONS,
   MAX_FOV,
   MAX_RUN_SPEED,
 } from './types';
+import { MARKET_OUTFITS, MARKET_SKATEBOARDS } from './rules';
 
 test('speed and FOV scale monotonically and clamp to configured bounds', () => {
   assert.equal(computeRunSpeed(0), BASE_RUN_SPEED);
@@ -60,47 +70,79 @@ test('speed and FOV scale monotonically and clamp to configured bounds', () => {
   assert.ok(computeDynamicFov(25) > BASE_FOV && computeDynamicFov(25) < MAX_FOV);
 });
 
-test('character passives apply exact bonuses for Hakan, Mert, Mehmet, Ayşe, Emre', () => {
-  const hakan = getCharacterConfig('hakan');
-  const mert = getCharacterConfig('mert');
-  const mehmet = getCharacterConfig('mehmet');
-  const ayse = getCharacterConfig('ayse');
+test('20-character roster includes all requested mixed-gender names, titles, and passives', () => {
+  assert.equal(CHARACTERS.length, 20);
+  const expectedRoster = [
+    ['furkan', 'Furkan', 'Hatay Koşucusu'],
+    ['hamdi', 'Böcek Hamdi', 'Çarşı Efsanesi'],
+    ['ahmet', 'Ahmet', 'Asi Rüzgarı'],
+    ['busra', 'Büşra', 'Kış Yıldızı'],
+    ['mustafa', 'Mustafa', 'Küre Üstadı'],
+    ['rumeysa', 'Rümeysa', 'Harbiye Perisi'],
+    ['zeynep', 'Zeynep', 'Defne Güzeli'],
+    ['hatice', 'Hatice', 'Antakya Prensesi'],
+    ['emre', 'Emre', 'Çarşı Mucidi'],
+    ['elif', 'Elif', 'Samandağ Fırtınası'],
+    ['burak', 'Burak', 'İskenderun Kaptanı'],
+    ['melis', 'Melis', 'Künefe Kraliçesi'],
+    ['kerem', 'Kerem', 'Amanos Kartalı'],
+    ['esra', 'Esra', 'Kar Taneciği'],
+    ['can', 'Can', 'Hızlı Dolmuşçu'],
+    ['ece', 'Ece', 'Gece Işığı'],
+    ['oguz', 'Oğuz', 'Yayla Beyi'],
+    ['derya', 'Derya', 'Sahil Güneşi'],
+    ['kaan', 'Kaan', 'Gölge Koşucu'],
+    ['arda', 'Arda', 'Hatay Şampiyonu'],
+  ] as const;
+
+  assert.deepEqual(
+    CHARACTERS.map((c) => [c.id, c.name, c.title]),
+    expectedRoster,
+  );
+  assert.equal(CHARACTERS.filter((c) => c.gender === 'female').length, 9);
+  assert.equal(CHARACTERS.filter((c) => c.gender === 'male').length, 10);
+
+  const furkan = getCharacterConfig('furkan');
+  const hamdi = getCharacterConfig('hamdi');
+  const ahmet = getCharacterConfig('ahmet');
+  const busra = getCharacterConfig('busra');
+  const mustafa = getCharacterConfig('mustafa');
   const emre = getCharacterConfig('emre');
+  const arda = getCharacterConfig('arda');
 
-  // Hakan: +25% near-miss bonus (50 -> 63) & speed trail
-  assert.equal(computeNearMissPoints(hakan), 63);
-  assert.equal(computeNearMissPoints(mert), 50);
-  assert.equal(hakan.hasSpeedTrail, true);
+  // Furkan: +25% near-miss bonus (50 -> 63) & speed trail
+  assert.equal(computeNearMissPoints(furkan), 63);
+  assert.equal(furkan.hasSpeedTrail, true);
+  assert.equal(furkan.price, 0);
 
-  // Mert: higher jump
-  assert.ok(mert.jumpForceMultiplier > 1.1);
+  // Ahmet: higher jump
+  assert.ok(ahmet.jumpForceMultiplier > 1.1);
 
-  // Mehmet: +30% power duration
+  // Mustafa: +30% power duration
   assert.ok(
-    computePowerUpDuration('doner', mehmet) >
-      computePowerUpDuration('doner', hakan),
+    computePowerUpDuration('doner', mustafa) >
+      computePowerUpDuration('doner', furkan),
   );
-  assert.equal(
-    computePowerUpDuration('nar_elixir', mehmet),
-    13,
-  );
+  assert.equal(computePowerUpDuration('nar_elixir', mustafa), 13);
 
-  // Ayşe: faster lane switching & magnet range
-  assert.ok(ayse.laneSwitchSpeedMultiplier > 1.3);
-  assert.ok(ayse.magnetRadiusMultiplier > 1.5);
+  // Büşra: faster lane switching & magnet range
+  assert.ok(busra.laneSwitchSpeedMultiplier > 1.3);
+  assert.ok(busra.magnetRadiusMultiplier > 1.5);
 
   // Emre: faster multiplier gain per collected coin
   const emreMult = advanceMultiplier(1, emre);
-  const hakanMult = advanceMultiplier(1, hakan);
-  assert.ok(emreMult > hakanMult);
+  const furkanMult = advanceMultiplier(1, furkan);
+  assert.ok(emreMult > furkanMult);
   assert.equal(getEffectiveScoreMultiplier(2.4, true), 4);
 
   // Böcek Hamdi: balanced agile winter beetle bonuses
-  const hamdi = getCharacterConfig('hamdi');
-  assert.equal(hamdi.name, 'Böcek Hamdi');
   assert.equal(computeNearMissPoints(hamdi), 57);
   assert.ok(hamdi.jumpForceMultiplier > 1.05);
   assert.ok(hamdi.laneSwitchSpeedMultiplier > 1.15);
+
+  // Arda: peak final champion bonuses
+  assert.ok(arda.nearMissBonusMultiplier > furkan.nearMissBonusMultiplier);
+  assert.ok(arda.powerDurationMultiplier > mustafa.powerDurationMultiplier);
 });
 
 test('obstacle collision and near-miss detection distinguish jump, slide, and adjacent lanes', () => {
@@ -396,7 +438,29 @@ test('market blocks unaffordable purchases with Turkish message and supports buy
     },
   };
 
+  assert.equal(MARKET_OUTFITS.length, 12);
+  assert.equal(MARKET_SKATEBOARDS.length, 12);
+
   let state = createDefaultMarketState();
+  assert.equal(state.equippedCharacter, 'furkan');
+  assert.deepEqual(state.unlockedCharacters, ['furkan']);
+
+  // Legacy saved 'hakan' character migrates cleanly to 'furkan'
+  const legacyMap = new Map<string, string>([
+    [
+      'hatay_kosusu_market_v1',
+      JSON.stringify({
+        vaultGold: 50,
+        unlockedCharacters: ['hakan', 'busra'],
+        equippedCharacter: 'hakan',
+      }),
+    ],
+  ]);
+  const migrated = loadMarketState({
+    getItem: (k) => legacyMap.get(k) ?? null,
+  });
+  assert.equal(migrated.equippedCharacter, 'furkan');
+  assert.equal(migrated.unlockedCharacters.includes('furkan'), true);
 
   // Attempting to buy with 0 gold returns insufficient_gold and keeps balance 0
   const failBuy = purchaseMarketItem(state, 'outfits', 'winter_parka', mockStorage);
@@ -405,13 +469,29 @@ test('market blocks unaffordable purchases with Turkish message and supports buy
   assert.equal(failBuy.nextState.vaultGold, 0);
   assert.equal(failBuy.nextState.unlockedOutfits.includes('winter_parka'), false);
 
-  // Add 500 gold -> buy outfit, skateboard, and special perks
-  state = addGoldToVault(state, 500, mockStorage);
+  const failCharBuy = purchaseMarketItem(state, 'characters', 'busra', mockStorage);
+  assert.equal(failCharBuy.status, 'insufficient_gold');
+  assert.equal(failCharBuy.nextState.unlockedCharacters.includes('busra'), false);
+
+  // Add 700 gold -> buy character, outfit, skateboard, and special perks
+  state = addGoldToVault(state, 700, mockStorage);
+
+  const buyChar = purchaseMarketItem(state, 'characters', 'busra', mockStorage);
+  assert.equal(buyChar.status, 'purchased');
+  state = buyChar.nextState;
+  assert.equal(state.vaultGold, 580);
+  assert.equal(state.equippedCharacter, 'busra');
+  assert.equal(state.unlockedCharacters.includes('busra'), true);
+
+  state = equipMarketItem(state, 'characters', 'furkan', mockStorage).nextState;
+  assert.equal(state.equippedCharacter, 'furkan');
+  state = equipMarketItem(state, 'characters', 'busra', mockStorage).nextState;
+  assert.equal(state.equippedCharacter, 'busra');
 
   const buyOutfit = purchaseMarketItem(state, 'outfits', 'royal_gold', mockStorage);
   assert.equal(buyOutfit.status, 'purchased');
   state = buyOutfit.nextState;
-  assert.equal(state.vaultGold, 280);
+  assert.equal(state.vaultGold, 360);
   assert.equal(state.equippedOutfit, 'royal_gold');
   assert.equal(state.unlockedOutfits.includes('royal_gold'), true);
 
@@ -425,7 +505,7 @@ test('market blocks unaffordable purchases with Turkish message and supports buy
   const buyBoard = purchaseMarketItem(state, 'skateboards', 'flame', mockStorage);
   assert.equal(buyBoard.status, 'purchased');
   state = buyBoard.nextState;
-  assert.equal(state.vaultGold, 200);
+  assert.equal(state.vaultGold, 280);
   assert.equal(state.equippedSkateboard, 'flame');
   assert.ok(getEquippedSkateboardConfig('flame').speedBonus > 0);
 
@@ -434,12 +514,12 @@ test('market blocks unaffordable purchases with Turkish message and supports buy
   assert.equal(buyShield.status, 'purchased');
   state = buyShield.nextState;
   assert.equal(state.starterShieldCharges, 1);
-  assert.equal(state.vaultGold, 150);
+  assert.equal(state.vaultGold, 230);
 
   const buyPerk = purchaseMarketItem(state, 'specials', 'magnet_coin_boost', mockStorage);
   assert.equal(buyPerk.status, 'purchased');
   state = buyPerk.nextState;
-  assert.equal(state.vaultGold, 40);
+  assert.equal(state.vaultGold, 120);
   assert.equal(state.activePerks.includes('magnet_coin_boost'), true);
 
   const mods = getActiveSpecialModifiers(state);
@@ -453,10 +533,235 @@ test('market blocks unaffordable purchases with Turkish message and supports buy
 
   // Reloading from storage restores everything accurately
   const persisted = loadMarketState(mockStorage);
-  assert.equal(persisted.vaultGold, 40);
+  assert.equal(persisted.vaultGold, 120);
+  assert.equal(persisted.equippedCharacter, 'busra');
+  assert.equal(persisted.unlockedCharacters.includes('busra'), true);
   assert.equal(persisted.equippedOutfit, 'royal_gold');
   assert.equal(persisted.equippedSkateboard, 'flame');
   assert.equal(persisted.starterShieldCharges, 0);
   assert.equal(persisted.activePerks.includes('magnet_coin_boost'), true);
 });
+
+test('resolveSurfaceAndWallBounds keeps player on overpass topY inside handrails, blocks underside clipping, and enforces ramp/bridge walls', () => {
+  const overpass = { z: 0, rampLane: 0, deckLanes: [0, 1] as const, deckHeight: 2.75 };
+
+  // Continuous deck topY even directly between lane 0 (-2.6) and lane 1 (0)
+  const midDeck = resolveSurfaceAndWallBounds({
+    playerX: -1.3,
+    playerY: 2.75,
+    playerVy: 0,
+    playerHeight: 1.72,
+    targetLane: 1,
+    overpasses: [overpass],
+    bridges: [],
+  });
+  assert.equal(midDeck.floorY, 2.75);
+
+  // Handrail lateral clamp when walking on overpass topY toward edge (lane 2 side)
+  const maxDeckX = (LANE_X_POSITIONS[1] ?? 0) + 1.24;
+  const clampedRight = resolveSurfaceAndWallBounds({
+    playerX: maxDeckX - 0.1,
+    playerY: 2.75,
+    playerVy: 0,
+    playerHeight: 1.72,
+    targetLane: 2,
+    overpasses: [overpass],
+    bridges: [],
+  });
+  assert.ok(clampedRight.playerX <= maxDeckX - 0.42 + 0.0001);
+  assert.equal(clampedRight.targetLane, 1);
+
+  // High jump above handrail (>= deckHeight + 0.78) clears railing cleanly
+  const highJumpClear = resolveSurfaceAndWallBounds({
+    playerX: maxDeckX - 0.1,
+    playerY: 2.75 + 0.85,
+    playerVy: 2,
+    playerHeight: 1.72,
+    targetLane: 2,
+    overpasses: [overpass],
+    bridges: [],
+  });
+  assert.equal(highJumpClear.playerX, maxDeckX - 0.1);
+  assert.equal(highJumpClear.targetLane, 2);
+
+  // Running underneath overpass deck clamps head below deck bottom slab (2.75 - 0.34 = 2.41)
+  const underDeck = resolveSurfaceAndWallBounds({
+    playerX: 0,
+    playerY: 1.2,
+    playerVy: 6,
+    playerHeight: 1.72,
+    targetLane: 1,
+    overpasses: [overpass],
+    bridges: [],
+  });
+  assert.ok(underDeck.playerY + 1.72 <= 2.75 - 0.34 + 0.0001);
+  assert.equal(underDeck.playerVy, 0);
+
+  // Ramp side wall blocks adjacent lane from clipping into mid-ramp
+  const rampMidOverpass = { z: -11, rampLane: 0, deckLanes: [0, 1] as const, deckHeight: 2.75 };
+  const rampWall = resolveSurfaceAndWallBounds({
+    playerX: LANE_X_POSITIONS[0] + 0.9,
+    playerY: 0,
+    playerVy: 0,
+    playerHeight: 1.72,
+    targetLane: 0,
+    overpasses: [rampMidOverpass],
+    bridges: [],
+  });
+  assert.ok(rampWall.playerX >= LANE_X_POSITIONS[0] + 1.32 - 0.0001);
+  assert.equal(rampWall.targetLane, 1);
+
+  // Stone river bridge raised walkway curb blocks ground lane player from clipping laterally
+  const bridge = { z: 0, raisedLane: 2, deckHeight: 0.42, raisedHeight: 1.08 };
+  const bridgeCurb = resolveSurfaceAndWallBounds({
+    playerX: LANE_X_POSITIONS[2] - 0.9,
+    playerY: 0.42,
+    playerVy: 0,
+    playerHeight: 1.72,
+    targetLane: 2,
+    overpasses: [],
+    bridges: [bridge],
+  });
+  assert.ok(bridgeCurb.playerX <= LANE_X_POSITIONS[2] - 1.32 + 0.0001);
+  assert.equal(bridgeCurb.targetLane, 1);
+});
+
+test('500-level procedural generator spans 5 Hatay themes, 4 rotating modes, and milestone chest rewards', () => {
+  assert.equal(getStoryThemeForLevel(1).id, 'antakya_bazaar');
+  assert.equal(getStoryThemeForLevel(100).id, 'antakya_bazaar');
+  assert.equal(getStoryThemeForLevel(101).id, 'asi_bridges');
+  assert.equal(getStoryThemeForLevel(200).id, 'asi_bridges');
+  assert.equal(getStoryThemeForLevel(201).id, 'iskenderun_coast');
+  assert.equal(getStoryThemeForLevel(301).id, 'harbiye_highlands');
+  assert.equal(getStoryThemeForLevel(401).id, 'hatay_summit');
+  assert.equal(getStoryThemeForLevel(500).id, 'hatay_summit');
+
+  assert.equal(getLevelConfig(1).mode, 'collect');
+  assert.equal(getLevelConfig(2).mode, 'chase');
+  assert.equal(getLevelConfig(3).mode, 'parkour');
+  assert.equal(getLevelConfig(4).mode, 'time_trial');
+  assert.equal(getLevelConfig(5).mode, 'collect');
+
+  assert.equal(getLevelConfig(9).milestoneChestGold, 0);
+  assert.ok(getLevelConfig(10).milestoneChestGold >= 100);
+  assert.ok(getLevelConfig(500).milestoneChestGold > getLevelConfig(10).milestoneChestGold);
+  assert.ok(getLevelConfig(500).speedMultiplier > getLevelConfig(1).speedMultiplier);
+});
+
+test('story level progress persists acikBolum and bolumYildizlari without downgrading best stars', () => {
+  const map = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+
+  assert.deepEqual(loadStoryProgress(mockStorage), {
+    acikBolum: 1,
+    bolumYildizlari: {},
+  });
+
+  const afterL1 = saveStoryLevelResult(1, 3, mockStorage);
+  assert.equal(afterL1.acikBolum, 2);
+  assert.equal(afterL1.bolumYildizlari[1], 3);
+  assert.equal(map.get(STORY_UNLOCKED_STORAGE_KEY), '2');
+  assert.ok(map.get(STORY_STARS_STORAGE_KEY)?.includes('"1":3'));
+
+  // Replaying level 1 with fewer stars keeps 3 stars and keeps unlocked level at 2
+  const replayL1 = saveStoryLevelResult(1, 1, mockStorage);
+  assert.equal(replayL1.acikBolum, 2);
+  assert.equal(replayL1.bolumYildizlari[1], 3);
+
+  assert.equal(
+    computeLevelStars({ stumbles: 0, timeRemainingSeconds: null, timeTotalSeconds: null }),
+    3,
+  );
+  assert.equal(
+    computeLevelStars({ stumbles: 1, timeRemainingSeconds: 4, timeTotalSeconds: 30 }),
+    2,
+  );
+});
+
+test('overpass ramp-to-deck transition keeps runner on upper deck without snapping underneath', () => {
+  const overpass = { z: -7.9, rampLane: 0, deckLanes: [0, 1] as const, deckHeight: 2.75 };
+
+  // Runner reaching top of ramp slightly below 2.75 (e.g. 2.25m) transitions cleanly onto deck topY
+  const topRamp = resolveSurfaceAndWallBounds({
+    playerX: LANE_X_POSITIONS[0],
+    playerY: 2.25,
+    playerVy: 0,
+    playerHeight: 1.72,
+    targetLane: 0,
+    overpasses: [overpass],
+    bridges: [],
+  });
+  assert.equal(topRamp.playerY, 2.25);
+  assert.equal(topRamp.floorY, 2.75);
+
+  // Runner airborne above 1.75m (e.g. trampoline/jump) is never snapped down to 0.69m under the deck
+  const highAir = resolveSurfaceAndWallBounds({
+    playerX: LANE_X_POSITIONS[1],
+    playerY: 1.95,
+    playerVy: 4,
+    playerHeight: 1.72,
+    targetLane: 1,
+    overpasses: [overpass],
+    bridges: [],
+  });
+  assert.equal(highAir.playerY, 1.95);
+  assert.equal(highAir.playerVy, 4);
+
+  // Mid-ramp ground check: player at ground level (y=0) under upper ramp does not snap up to y=2.0
+  const midRamp = { z: -9.5, rampLane: 1, deckLanes: [0, 1] as const, deckHeight: 2.75 };
+  assert.equal(computeSurfaceHeightAt(LANE_X_POSITIONS[1], 0, [midRamp], []), 0);
+});
+
+test('shuffled music playlist covers all 6 .m4a files, prevents back-to-back repeats, and plans mixed segment durations', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    createShuffledTrackQueue,
+    MAX_MUSIC_SEGMENT_SEC,
+    MIN_MUSIC_SEGMENT_SEC,
+    planTrackSegment,
+    resolveMusicAssetUrl,
+    RUN_MUSIC_TRACKS,
+  } = await import('./music');
+
+  assert.equal(RUN_MUSIC_TRACKS.length, 6);
+  for (const track of RUN_MUSIC_TRACKS) {
+    const filePath = path.resolve(process.cwd(), 'public/assets/aistudio', track.fileName);
+    assert.equal(fs.existsSync(filePath), true, `Missing audio file: ${filePath}`);
+    assert.equal(
+      resolveMusicAssetUrl(track.fileName, './'),
+      `./assets/aistudio/${track.fileName}`,
+    );
+  }
+
+  for (let lastIdx = 0; lastIdx < RUN_MUSIC_TRACKS.length; lastIdx++) {
+    const q = createShuffledTrackQueue(RUN_MUSIC_TRACKS.length, lastIdx);
+    assert.equal(q.length, 6);
+    assert.notEqual(q[0], lastIdx);
+    assert.deepEqual([...q].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5]);
+  }
+
+  // Known track duration clamps offset and duration cleanly inside bounds
+  const seg = planTrackSegment({
+    trackDurationSec: 72,
+    preferredDurationSec: 28,
+    preferredStartRatio: 0.45,
+  });
+  assert.ok(seg.targetDurationSec >= MIN_MUSIC_SEGMENT_SEC && seg.targetDurationSec <= MAX_MUSIC_SEGMENT_SEC);
+  assert.ok(seg.startOffsetSec >= 0 && seg.startOffsetSec + seg.targetDurationSec < 72);
+
+  // Unknown metadata falls back safely to startOffsetSec=0 and randomized segment duration
+  const unknownSeg = planTrackSegment({ rng: () => 0.5 });
+  assert.equal(unknownSeg.startOffsetSec, 0);
+  assert.ok(
+    unknownSeg.targetDurationSec >= MIN_MUSIC_SEGMENT_SEC &&
+      unknownSeg.targetDurationSec <= MAX_MUSIC_SEGMENT_SEC,
+  );
+});
+
 

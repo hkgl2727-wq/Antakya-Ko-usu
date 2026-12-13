@@ -93,3 +93,46 @@
 .animate-culture-card {
   animation: cardSlideIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
+
+@keyframes splashSnowFall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -12vh, 0) scale(0.85);
+  }
+  15% {
+    opacity: 0.75;
+  }
+  85% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(24px, 108vh, 0) scale(1);
+  }
+}
+
+@keyframes splashLogoFloat {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.015);
+  }
+}
+
+.animate-splash-snow {
+  animation: splashSnowFall linear infinite;
+}
+
+.animate-splash-logo {
+  animation: splashLogoFloat 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-splash-snow,
+  .animate-splash-logo {
+    animation: none;
+  }
+}
+

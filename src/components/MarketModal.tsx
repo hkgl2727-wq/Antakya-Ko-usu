@@ -1,256 +1,232 @@
 import { useEffect, useState } from 'react';
-import { Check, Shield, ShoppingBag, Sparkles, X } from 'lucide-react';
+import { Check, Coins, Lock, Shield, Sparkles, User, Users, X, Zap } from 'lucide-react';
 import {
   MARKET_OUTFITS,
   MARKET_SKATEBOARDS,
   MARKET_SPECIALS,
 } from '../game/rules';
-import type {
-  MarketCategory,
-  MarketSaveState,
-  OutfitId,
-  SkateboardSkinId,
-  SpecialPerkId,
+import {
+  CHARACTERS,
+  type CharacterConfig,
+  type MarketCategory,
+  type MarketOutfitItem,
+  type MarketSaveState,
+  type MarketSkateboardItem,
 } from '../game/types';
-
-interface MarketFeedback {
-  tone: 'error' | 'success';
-  message: string;
-}
 
 interface MarketModalProps {
   marketState: MarketSaveState;
-  feedback: MarketFeedback | null;
+  initialCategory?: MarketCategory;
+  feedback: { tone: 'error' | 'success'; message: string } | null;
   onBuy: (category: MarketCategory, itemId: string) => void;
   onEquip: (category: MarketCategory, itemId: string) => void;
   onClose: () => void;
 }
 
-function GoldCoinSvg({ className = 'h-5 w-5' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="#b45309" />
-      <circle cx="12" cy="12" r="8.5" fill="#fbbf24" />
-      <circle cx="12" cy="12" r="6" fill="none" stroke="#fef08a" strokeWidth="1.5" />
-      <path d="M12 7.5 L14.5 12 L12 16.5 L9.5 12 Z" fill="#fef08a" />
-    </svg>
-  );
-}
+function CharacterPreviewSvg({ char }: { char: CharacterConfig }) {
+  const isBeetle = char.id === 'hamdi';
+  const isFemale = char.gender === 'female';
+  const hasBeanie = ['ahmet', 'elif', 'kerem'].includes(char.id);
+  const hasSantaCap = ['furkan', 'busra', 'hatice', 'emre'].includes(char.id);
+  const hasCrown = char.id === 'arda';
+  const hasVisor = char.id === 'ece';
+  const hasSailorCap = ['burak', 'can'].includes(char.id);
 
-function OutfitPreviewSvg({
-  primary,
-  secondary,
-  accent,
-}: {
-  primary: string;
-  secondary: string;
-  accent: string;
-}) {
-  return (
-    <svg viewBox="0 0 64 64" className="h-14 w-14 shrink-0" aria-hidden="true">
-      <rect x="6" y="6" width="52" height="52" rx="12" fill="#140e0a" stroke="#ffffff1f" />
-      <path
-        d="M21 18 L27 14 H37 L43 18 L51 27 L45 34 L41 30 V48 H23 V30 L19 34 L13 27 Z"
-        fill={primary}
-        stroke={secondary}
-        strokeWidth="2"
-        strokeLinejoin="round"
-      />
-      <rect x="24" y="29" width="16" height="5" rx="1.5" fill={accent} />
-      <path d="M27 14 Q32 20 37 14" fill="none" stroke={secondary} strokeWidth="2.5" />
-    </svg>
-  );
-}
+  if (isBeetle) {
+    return (
+      <svg viewBox="0 0 80 80" className="h-16 w-16 shrink-0" aria-hidden="true">
+        <rect x="4" y="4" width="72" height="72" rx="14" fill="#1b1410" />
+        {/* Antennae */}
+        <path d="M32 22 Q24 10 18 14" stroke="#4a210c" strokeWidth="3" fill="none" strokeLinecap="round" />
+        <path d="M48 22 Q56 10 62 14" stroke="#4a210c" strokeWidth="3" fill="none" strokeLinecap="round" />
+        <circle cx="18" cy="14" r="3" fill="#fbbf24" />
+        <circle cx="62" cy="14" r="3" fill="#fbbf24" />
+        {/* Shell & Body */}
+        <ellipse cx="40" cy="48" rx="18" ry="20" fill="#7c2d12" stroke="#4a210c" strokeWidth="2" />
+        <circle cx="40" cy="29" r="11" fill="#52250e" />
+        {/* Eyes */}
+        <circle cx="35.5" cy="28" r="3.2" fill="#ffffff" />
+        <circle cx="44.5" cy="28" r="3.2" fill="#ffffff" />
+        <circle cx="36" cy="28" r="1.7" fill="#0f172a" />
+        <circle cx="44" cy="28" r="1.7" fill="#0f172a" />
+        {/* Red-white scarf */}
+        <rect x="27" y="37" width="26" height="6" rx="3" fill="#dc2626" />
+        <rect x="33" y="37" width="5" height="6" fill="#f8fafc" />
+        <rect x="43" y="37" width="5" height="6" fill="#f8fafc" />
+        <path d="M45 40 L51 54 L44 55 L41 42 Z" fill="#dc2626" />
+      </svg>
+    );
+  }
 
-function SkateboardPreviewSvg({
-  deck,
-  rail,
-}: {
-  deck: string;
-  rail: string;
-}) {
   return (
-    <svg viewBox="0 0 64 64" className="h-14 w-14 shrink-0" aria-hidden="true">
-      <rect x="6" y="6" width="52" height="52" rx="12" fill="#140e0a" stroke="#ffffff1f" />
-      <g transform="rotate(-18 32 32)">
-        <rect x="10" y="26" width="44" height="9" rx="4.5" fill={deck} stroke={rail} strokeWidth="2.2" />
-        <line x1="18" y1="30.5" x2="46" y2="30.5" stroke={rail} strokeWidth="2.5" strokeLinecap="round" />
-        <circle cx="21" cy="39" r="3.5" fill="#e2e8f0" stroke={rail} strokeWidth="1.5" />
-        <circle cx="43" cy="39" r="3.5" fill="#e2e8f0" stroke={rail} strokeWidth="1.5" />
-      </g>
-    </svg>
-  );
-}
-
-function SpecialPreviewSvg({ id, color }: { id: SpecialPerkId; color: string }) {
-  return (
-    <svg viewBox="0 0 64 64" className="h-14 w-14 shrink-0" aria-hidden="true">
-      <rect x="6" y="6" width="52" height="52" rx="12" fill="#140e0a" stroke="#ffffff1f" />
-      {id === 'starter_shield' ? (
-        <path
-          d="M32 14 L46 20 V33 C46 42 39 48 32 51 C25 48 18 42 18 33 V20 Z"
-          fill="#083344"
-          stroke={color}
-          strokeWidth="2.6"
-        />
-      ) : id === 'magnet_coin_boost' ? (
-        <path
-          d="M20 20 V34 C20 41 25 46 32 46 C39 46 44 41 44 34 V20 H37 V34 C37 37 35 39 32 39 C29 39 27 37 27 34 V20 Z"
-          fill={color}
-          stroke="#fef3c7"
-          strokeWidth="1.8"
-        />
-      ) : (
-        <g>
-          <circle cx="32" cy="33" r="14" fill="#2e1065" stroke={color} strokeWidth="2.5" />
-          <path d="M32 24 V33 L38 37" fill="none" stroke="#fde68a" strokeWidth="2.6" strokeLinecap="round" />
+    <svg viewBox="0 0 80 80" className="h-16 w-16 shrink-0" aria-hidden="true">
+      <rect x="4" y="4" width="72" height="72" rx="14" fill="#171311" />
+      {/* Back/long hair for female characters */}
+      {isFemale && (
+        <>
+          <path d="M25 28 Q23 48 27 52 L53 52 Q57 48 55 28 Z" fill={char.hairColor} />
+          <circle cx="53" cy="30" r="6" fill={char.hairColor} />
+        </>
+      )}
+      {/* Torso */}
+      <path d="M22 68 L26 42 L54 42 L58 68 Z" fill={char.accentColor} />
+      <rect x="35" y="42" width="10" height="26" fill={char.secondaryColor} opacity="0.88" />
+      <rect x="26" y="42" width="28" height="5" rx="2" fill={char.secondaryColor} />
+      {/* Head */}
+      <circle cx="40" cy="28" r="11" fill="#f1c29b" />
+      {/* Hair crown */}
+      <path d="M29 27 Q31 15 40 15 Q49 15 51 27 Q45 22 40 22 Q35 22 29 27 Z" fill={char.hairColor} />
+      {/* Eyes & Smile */}
+      <circle cx="36" cy="28" r="1.5" fill="#1e293b" />
+      <circle cx="44" cy="28" r="1.5" fill="#1e293b" />
+      <path d="M36 33 Q40 36 44 33" stroke={isFemale ? '#be185d' : '#9a3412'} strokeWidth="1.6" fill="none" strokeLinecap="round" />
+      {/* Beard for Furkan */}
+      {char.id === 'furkan' && (
+        <path d="M31 32 Q40 42 49 32 Q46 39 40 39 Q34 39 31 32 Z" fill="#1f1916" />
+      )}
+      {/* Glasses for Emre */}
+      {char.id === 'emre' && (
+        <g stroke="#111827" strokeWidth="1.4" fill="none">
+          <circle cx="36" cy="28" r="3.2" />
+          <circle cx="44" cy="28" r="3.2" />
+          <line x1="39.2" y1="28" x2="40.8" y2="28" />
         </g>
+      )}
+      {/* Headwear */}
+      {hasSantaCap && (
+        <g>
+          <path d="M29 21 L41 7 L51 21 Z" fill={char.accentColor} />
+          <rect x="28" y="19" width="24" height="4" rx="2" fill={char.secondaryColor} />
+          <circle cx="41" cy="7" r="3" fill={char.secondaryColor} />
+        </g>
+      )}
+      {hasBeanie && (
+        <g>
+          <path d="M29 22 Q40 10 51 22 Z" fill={char.accentColor} />
+          <rect x="28" y="19" width="24" height="4.5" rx="2" fill={char.secondaryColor} />
+          <circle cx="40" cy="11" r="3.2" fill="#f8fafc" />
+        </g>
+      )}
+      {hasSailorCap && (
+        <g>
+          <rect x="29" y="14" width="22" height="7" rx="2" fill={char.accentColor} />
+          <rect x="28" y="19" width="24" height="3" fill={char.secondaryColor} />
+        </g>
+      )}
+      {hasVisor && (
+        <rect x="31" y="25.5" width="18" height="4.5" rx="2" fill="#e879f9" opacity="0.85" />
+      )}
+      {hasCrown && (
+        <path d="M30 19 L33 11 L37 16 L40 9 L43 16 L47 11 L50 19 Z" fill="#facc15" />
       )}
     </svg>
   );
 }
 
-const TABS: ReadonlyArray<{ id: MarketCategory; label: string }> = [
-  { id: 'outfits', label: 'Kıyafetler' },
-  { id: 'skateboards', label: 'Kaykaylar' },
-  { id: 'specials', label: 'Özel Çeşitler' },
-];
+function OutfitPreviewSvg({ outfit }: { outfit: MarketOutfitItem }) {
+  return (
+    <svg viewBox="0 0 80 80" className="h-16 w-16 shrink-0" aria-hidden="true">
+      <rect x="4" y="4" width="72" height="72" rx="14" fill="#16120f" />
+      <path
+        d="M22 24 L31 18 L49 18 L58 24 L65 44 L54 47 L51 35 L51 64 L29 64 L29 35 L26 47 L15 44 Z"
+        fill={outfit.primaryColor}
+        stroke={outfit.secondaryColor}
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <rect x="36" y="20" width="8" height="44" fill={outfit.secondaryColor} opacity="0.9" />
+      <path d="M31 18 Q40 26 49 18" fill="none" stroke={outfit.accentColor} strokeWidth="3.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function SkateboardPreviewSvg({ board }: { board: MarketSkateboardItem }) {
+  return (
+    <svg viewBox="0 0 80 80" className="h-16 w-16 shrink-0" aria-hidden="true">
+      <rect x="4" y="4" width="72" height="72" rx="14" fill="#14111c" />
+      <g transform="rotate(-28 40 40)">
+        <rect
+          x="12"
+          y="33"
+          width="56"
+          height="14"
+          rx="7"
+          fill={board.deckColor}
+          stroke={board.railColor}
+          strokeWidth="2.5"
+        />
+        <line x1="20" y1="40" x2="60" y2="40" stroke={board.railColor} strokeWidth="3" strokeLinecap="round" />
+        <circle cx="24" cy="49" r="4.5" fill={board.railColor} />
+        <circle cx="56" cy="49" r="4.5" fill={board.railColor} />
+      </g>
+    </svg>
+  );
+}
 
 export function MarketModal({
   marketState,
+  initialCategory = 'characters',
   feedback,
   onBuy,
   onEquip,
   onClose,
 }: MarketModalProps) {
-  const [activeTab, setActiveTab] = useState<MarketCategory>('outfits');
+  const [activeTab, setActiveTab] = useState<MarketCategory>(initialCategory);
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+    setActiveTab(initialCategory);
+  }, [initialCategory]);
 
-  const renderActionButton = (
-    unlocked: boolean,
-    equipped: boolean,
-    price: number,
-    testId: string,
-    onPurchase: () => void,
-    onActivate: () => void,
-  ) => {
-    if (equipped) {
-      return (
-        <button
-          type="button"
-          data-testid={testId}
-          aria-pressed="true"
-          disabled
-          className="font-display flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-900/75 px-3 py-2 text-sm font-black text-emerald-200"
-        >
-          <Check className="h-4 w-4" />
-          Kuşanıldı · Aktif
-        </button>
-      );
-    }
-    if (unlocked) {
-      return (
-        <button
-          type="button"
-          data-testid={testId}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onActivate();
-          }}
-          className="font-display flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-amber-300/60 bg-amber-500/20 px-3 py-2 text-sm font-extrabold text-amber-200 transition-colors hover:bg-amber-500/35"
-        >
-          Kuşan
-        </button>
-      );
-    }
-    const canAfford = marketState.vaultGold >= price;
-    return (
-      <button
-        type="button"
-        data-testid={testId}
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onPurchase();
-        }}
-        className={`font-display flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-black transition-colors ${
-          canAfford
-            ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
-            : 'border border-amber-300/30 bg-stone-800 text-amber-200 hover:bg-stone-700'
-        }`}
-      >
-        <GoldCoinSvg className="h-4 w-4 shrink-0" />
-        <span>Satın Al · {price}</span>
-      </button>
-    );
-  };
+  const tabClass = (tab: MarketCategory) =>
+    `flex-1 cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+      activeTab === tab
+        ? 'bg-amber-500 text-stone-950 shadow'
+        : 'text-amber-100/80 hover:bg-stone-800 hover:text-white'
+    }`;
 
   return (
     <div
       className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5"
-      style={{ backgroundColor: 'rgba(12, 8, 5, 0.84)' }}
+      style={{ backgroundColor: 'rgba(12, 9, 6, 0.82)' }}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="market-title"
+      aria-labelledby="market-modal-title"
       data-testid="market-modal"
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-300/35 shadow-2xl"
-        style={{ backgroundColor: '#1f1610' }}
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-400/40 shadow-2xl"
+        style={{ backgroundColor: '#1b140f' }}
       >
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/15 px-4 py-3.5 sm:px-6 sm:py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300">
-              <ShoppingBag className="h-5 w-5" />
-            </div>
-            <div>
-              <h2
-                id="market-title"
-                className="font-display text-xl font-black tracking-tight text-white sm:text-2xl"
-              >
-                Hatay Market
-              </h2>
-              <p className="text-xs font-medium text-amber-200/75">
-                Altın kasandan harca, hemen kuşan ve koşuya devam et
-              </p>
-            </div>
+        {/* Header & Permanent Vault Gold */}
+        <div className="flex items-center justify-between gap-3 border-b border-amber-300/20 px-5 py-4">
+          <div className="min-w-0">
+            <h2
+              id="market-modal-title"
+              className="font-display text-xl font-black tracking-tight text-white sm:text-2xl"
+            >
+              Hatay Pazarı &amp; Market
+            </h2>
+            <p className="text-xs font-medium text-amber-200/75">
+              20 Karakter · 12 Kostüm · 12 Kaykay · Kalıcı Altın Kasası
+            </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div
-              data-testid="market-vault-balance"
-              className="flex items-center gap-2 rounded-lg border border-amber-400/45 bg-stone-900 px-3 py-2"
+              data-testid="market-vault-gold"
+              className="flex items-center gap-2 rounded-lg border border-amber-400/45 bg-stone-900 px-3 py-1.5"
             >
-              <GoldCoinSvg className="h-5 w-5 shrink-0" />
-              <div className="leading-none">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300/80">
-                  Kasa
-                </div>
-                <div className="font-display text-lg font-black text-amber-300 tabular-nums">
-                  {marketState.vaultGold.toLocaleString('tr-TR')}
-                </div>
-              </div>
+              <Coins className="h-4 w-4 text-amber-400" />
+              <span className="font-display text-base font-black text-amber-300 tabular-nums">
+                {marketState.vaultGold.toLocaleString('tr-TR')}
+              </span>
             </div>
 
             <button
               type="button"
-              data-testid="close-market-btn"
+              onClick={onClose}
               aria-label="Marketi Kapat"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onClose();
-              }}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-stone-800 text-amber-100 transition-colors hover:border-amber-300/50 hover:text-white"
+              className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-stone-800 text-amber-100 transition-colors hover:bg-stone-700 hover:text-white"
             >
               <X className="h-5 w-5" />
             </button>
@@ -258,277 +234,433 @@ export function MarketModal({
         </div>
 
         {/* Category Tabs */}
-        <div
-          role="tablist"
-          aria-label="Market Kategorileri"
-          className="grid grid-cols-3 gap-2 border-b border-amber-200/10 bg-stone-950/40 px-4 py-2.5 sm:px-6"
-        >
-          {TABS.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`market-tab-${tab.id}`}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setActiveTab(tab.id);
-                }}
-                className={`font-display min-h-[42px] cursor-pointer rounded-lg border px-2 py-2 text-xs font-extrabold transition-colors sm:text-sm ${
-                  active
-                    ? 'border-amber-400 bg-amber-500 text-stone-950 shadow'
-                    : 'border-white/10 bg-stone-900/70 text-amber-100/80 hover:border-white/25 hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex gap-1.5 overflow-x-auto border-b border-white/10 bg-stone-900/70 p-2">
+          <button
+            type="button"
+            data-testid="market-tab-characters"
+            onClick={() => setActiveTab('characters')}
+            className={tabClass('characters')}
+          >
+            <span className="inline-flex items-center justify-center gap-1.5">
+              <Users className="h-3.5 w-3.5" />
+              Karakterler ({CHARACTERS.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="market-tab-outfits"
+            onClick={() => setActiveTab('outfits')}
+            className={tabClass('outfits')}
+          >
+            <span className="inline-flex items-center justify-center gap-1.5">
+              <User className="h-3.5 w-3.5" />
+              Kostümler ({MARKET_OUTFITS.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="market-tab-skateboards"
+            onClick={() => setActiveTab('skateboards')}
+            className={tabClass('skateboards')}
+          >
+            <span className="inline-flex items-center justify-center gap-1.5">
+              <Zap className="h-3.5 w-3.5" />
+              Kaykaylar ({MARKET_SKATEBOARDS.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="market-tab-specials"
+            onClick={() => setActiveTab('specials')}
+            className={tabClass('specials')}
+          >
+            <span className="inline-flex items-center justify-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5" />
+              Özel Çeşitler ({MARKET_SPECIALS.length})
+            </span>
+          </button>
         </div>
 
-        {/* Feedback Banner (Insufficient Gold Warning / Purchase Success) */}
+        {/* Feedback Banner */}
         {feedback && (
           <div
-            role="status"
             data-testid="market-feedback"
-            className={`mx-4 mt-3 rounded-lg border px-3.5 py-2 text-center text-xs font-extrabold sm:mx-6 sm:text-sm ${
+            className={`mx-4 mt-3 rounded-lg border px-3.5 py-2 text-xs font-bold ${
               feedback.tone === 'error'
-                ? 'border-rose-400/60 bg-rose-950/80 text-rose-200'
-                : 'border-emerald-400/55 bg-emerald-950/80 text-emerald-200'
+                ? 'border-red-400/50 bg-red-950/75 text-red-100'
+                : 'border-emerald-400/50 bg-emerald-950/75 text-emerald-100'
             }`}
           >
             {feedback.message}
           </div>
         )}
 
-        {/* Scrollable Product Grid */}
-        <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
-          {activeTab === 'outfits' && (
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              {MARKET_OUTFITS.map((item) => {
-                const unlocked = marketState.unlockedOutfits.includes(
-                  item.id as OutfitId,
-                );
-                const equipped = marketState.equippedOutfit === item.id;
+        {/* Scrollable Items List */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {activeTab === 'characters' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {CHARACTERS.map((char) => {
+                const owned = marketState.unlockedCharacters.includes(char.id);
+                const equipped = marketState.equippedCharacter === char.id;
+                const affordable = marketState.vaultGold >= char.price;
+
                 return (
-                  <article
-                    key={item.id}
-                    className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                  <div
+                    key={char.id}
+                    data-testid={`market-card-character-${char.id}`}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
                       equipped
-                        ? 'border-emerald-400/60 bg-stone-900'
-                        : 'border-white/12 bg-stone-900/80'
+                        ? 'border-amber-400 bg-amber-950/25'
+                        : 'border-white/15 bg-stone-900/80'
                     }`}
                   >
                     <div className="flex items-start gap-3">
-                      <OutfitPreviewSvg
-                        primary={item.primaryColor}
-                        secondary={item.secondaryColor}
-                        accent={item.accentColor}
-                      />
+                      <CharacterPreviewSvg char={char} />
                       <div className="min-w-0 flex-1">
-                        <h3 className="font-display text-base font-black text-white">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <h3 className="font-display truncate text-base font-extrabold text-white">
+                            {char.name}
+                          </h3>
+                          <span className="text-[11px] font-bold text-amber-300/80 shrink-0">
+                            {char.gender === 'female'
+                              ? 'Kadın'
+                              : char.gender === 'special'
+                                ? 'Özel'
+                                : 'Erkek'}
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-amber-300">
+                          &ldquo;{char.title}&rdquo; · {char.passiveTitle}
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-amber-100/75">
+                          {char.passiveDescription}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                      {owned ? (
+                        <>
+                          <span className="text-xs font-bold text-emerald-300">
+                            {equipped ? 'Seçili Karakter' : 'Açık'}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-equip-character-${char.id}`}
+                            disabled={equipped}
+                            onClick={() => onEquip('characters', char.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors whitespace-nowrap ${
+                              equipped
+                                ? 'cursor-default bg-emerald-500/25 text-emerald-200'
+                                : 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {equipped ? 'Seçili' : 'Seç & Kuşan'}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1.5 text-sm font-black text-amber-300 tabular-nums">
+                            <Coins className="h-4 w-4 text-amber-400" />
+                            {char.price} Altın
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-buy-character-${char.id}`}
+                            onClick={() => onBuy('characters', char.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors whitespace-nowrap ${
+                              affordable
+                                ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                                : 'border border-amber-400/35 bg-stone-800 text-amber-200/75 hover:bg-stone-700'
+                            }`}
+                          >
+                            {!affordable && <Lock className="h-3.5 w-3.5" />}
+                            Aç &amp; Kuşan
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {activeTab === 'outfits' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {MARKET_OUTFITS.map((item) => {
+                const owned = marketState.unlockedOutfits.includes(item.id);
+                const equipped = marketState.equippedOutfit === item.id;
+                const affordable = marketState.vaultGold >= item.price;
+
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`market-card-outfit-${item.id}`}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+                      equipped
+                        ? 'border-amber-400 bg-amber-950/25'
+                        : 'border-white/15 bg-stone-900/80'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <OutfitPreviewSvg outfit={item} />
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-display text-base font-extrabold text-white">
                           {item.name}
                         </h3>
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300/90">
+                        <div className="text-xs font-bold text-amber-300">
                           {item.subtitle}
                         </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-amber-50/80">
+                        <p className="mt-1 text-xs leading-relaxed text-amber-100/75">
                           {item.description}
                         </p>
                       </div>
                     </div>
 
-                    <div className="mt-4">
-                      {renderActionButton(
-                        unlocked,
-                        equipped,
-                        item.price,
-                        `buy-outfit-${item.id}`,
-                        () => onBuy('outfits', item.id),
-                        () => onEquip('outfits', item.id),
+                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                      {owned ? (
+                        <>
+                          <span className="text-xs font-bold text-emerald-300">
+                            {equipped ? 'Kuşanıldı' : 'Sahip Olunan'}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-equip-outfit-${item.id}`}
+                            disabled={equipped}
+                            onClick={() => onEquip('outfits', item.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors ${
+                              equipped
+                                ? 'cursor-default bg-emerald-500/25 text-emerald-200'
+                                : 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {equipped ? 'Seçili' : 'Kuşan'}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1.5 text-sm font-black text-amber-300 tabular-nums">
+                            <Coins className="h-4 w-4 text-amber-400" />
+                            {item.price} Altın
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-buy-outfit-${item.id}`}
+                            onClick={() => onBuy('outfits', item.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors ${
+                              affordable
+                                ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                                : 'border border-amber-400/35 bg-stone-800 text-amber-200/75 hover:bg-stone-700'
+                            }`}
+                          >
+                            {!affordable && <Lock className="h-3.5 w-3.5" />}
+                            Satın Al
+                          </button>
+                        </>
                       )}
                     </div>
-                  </article>
+                  </div>
                 );
               })}
             </div>
           )}
 
           {activeTab === 'skateboards' && (
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2">
               {MARKET_SKATEBOARDS.map((item) => {
-                const unlocked = marketState.unlockedSkateboards.includes(
-                  item.id as SkateboardSkinId,
-                );
+                const owned = marketState.unlockedSkateboards.includes(item.id);
                 const equipped = marketState.equippedSkateboard === item.id;
+                const affordable = marketState.vaultGold >= item.price;
+
                 return (
-                  <article
+                  <div
                     key={item.id}
-                    className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                    data-testid={`market-card-skateboard-${item.id}`}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
                       equipped
-                        ? 'border-emerald-400/60 bg-stone-900'
-                        : 'border-white/12 bg-stone-900/80'
+                        ? 'border-amber-400 bg-amber-950/25'
+                        : 'border-white/15 bg-stone-900/80'
                     }`}
                   >
                     <div className="flex items-start gap-3">
-                      <SkateboardPreviewSvg
-                        deck={item.deckColor}
-                        rail={item.railColor}
-                      />
+                      <SkateboardPreviewSvg board={item} />
                       <div className="min-w-0 flex-1">
-                        <h3 className="font-display text-base font-black text-white">
+                        <h3 className="font-display text-base font-extrabold text-white">
                           {item.name}
                         </h3>
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
+                        <div className="text-xs font-bold text-purple-300">
                           {item.subtitle}
                         </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-amber-50/80">
+                        <p className="mt-1 text-xs leading-relaxed text-amber-100/75">
                           {item.description}
                         </p>
                       </div>
                     </div>
 
-                    <div className="mt-4">
-                      {renderActionButton(
-                        unlocked,
-                        equipped,
-                        item.price,
-                        `buy-skateboard-${item.id}`,
-                        () => onBuy('skateboards', item.id),
-                        () => onEquip('skateboards', item.id),
+                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                      {owned ? (
+                        <>
+                          <span className="text-xs font-bold text-emerald-300">
+                            {equipped ? 'Kuşanıldı' : 'Sahip Olunan'}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-equip-skateboard-${item.id}`}
+                            disabled={equipped}
+                            onClick={() => onEquip('skateboards', item.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors ${
+                              equipped
+                                ? 'cursor-default bg-emerald-500/25 text-emerald-200'
+                                : 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {equipped ? 'Seçili' : 'Kuşan'}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1.5 text-sm font-black text-amber-300 tabular-nums">
+                            <Coins className="h-4 w-4 text-amber-400" />
+                            {item.price} Altın
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-buy-skateboard-${item.id}`}
+                            onClick={() => onBuy('skateboards', item.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors ${
+                              affordable
+                                ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                                : 'border border-amber-400/35 bg-stone-800 text-amber-200/75 hover:bg-stone-700'
+                            }`}
+                          >
+                            {!affordable && <Lock className="h-3.5 w-3.5" />}
+                            Satın Al
+                          </button>
+                        </>
                       )}
                     </div>
-                  </article>
+                  </div>
                 );
               })}
             </div>
           )}
 
           {activeTab === 'specials' && (
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="grid gap-3">
               {MARKET_SPECIALS.map((item) => {
                 const isShield = item.id === 'starter_shield';
-                const owned = isShield
-                  ? marketState.starterShieldCharges > 0
-                  : marketState.ownedPerks.includes(item.id);
-                const active = isShield
-                  ? marketState.starterShieldCharges > 0
-                  : marketState.activePerks.includes(item.id);
-                const full =
-                  isShield &&
-                  marketState.starterShieldCharges >= item.maxCharges;
-                const canAfford = marketState.vaultGold >= item.price;
+                const owned = !isShield && marketState.ownedPerks.includes(item.id);
+                const active = !isShield && marketState.activePerks.includes(item.id);
+                const shieldCount = marketState.starterShieldCharges;
+                const shieldFull = isShield && shieldCount >= item.maxCharges;
+                const affordable = marketState.vaultGold >= item.price;
 
                 return (
-                  <article
+                  <div
                     key={item.id}
-                    className={`flex flex-col justify-between rounded-xl border p-4 ${
-                      active
-                        ? 'border-cyan-400/55 bg-stone-900'
-                        : 'border-white/12 bg-stone-900/80'
+                    data-testid={`market-card-special-${item.id}`}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-4 sm:flex-row sm:items-center ${
+                      active || (isShield && shieldCount > 0)
+                        ? 'border-cyan-400/55 bg-cyan-950/20'
+                        : 'border-white/15 bg-stone-900/80'
                     }`}
                   >
                     <div className="flex items-start gap-3">
-                      <SpecialPreviewSvg id={item.id} color={item.accentColor} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="font-display text-base font-black text-white">
-                            {item.name}
-                          </h3>
-                          {isShield && (
-                            <span className="rounded bg-cyan-950 px-2 py-0.5 text-xs font-black text-cyan-300 tabular-nums">
-                              {marketState.starterShieldCharges}/{item.maxCharges}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300/90">
+                      <div
+                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-stone-950"
+                        style={{ color: item.accentColor }}
+                      >
+                        {isShield ? (
+                          <Shield className="h-6 w-6" />
+                        ) : (
+                          <Sparkles className="h-6 w-6" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-display text-base font-extrabold text-white">
+                          {item.name}
+                        </h3>
+                        <div className="text-xs font-bold text-cyan-300">
                           {item.subtitle}
                         </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-amber-50/80">
+                        <p className="mt-1 text-xs leading-relaxed text-amber-100/75">
                           {item.description}
                         </p>
                       </div>
                     </div>
 
-                    <div className="mt-4">
+                    <div className="flex items-center justify-between gap-3 border-t border-white/10 pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       {isShield ? (
-                        full ? (
+                        <>
+                          <div className="text-right">
+                            <div className="text-[11px] font-bold text-cyan-200 tabular-nums">
+                              Stok: {shieldCount}/{item.maxCharges}
+                            </div>
+                            <div className="flex items-center gap-1 text-xs font-black text-amber-300 tabular-nums">
+                              <Coins className="h-3.5 w-3.5 text-amber-400" />
+                              {item.price} Altın
+                            </div>
+                          </div>
                           <button
                             type="button"
-                            disabled
-                            data-testid={`buy-special-${item.id}`}
-                            className="font-display flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-950/70 px-3 py-2 text-sm font-black text-cyan-200"
-                          >
-                            <Shield className="h-4 w-4" />
-                            Kalkan Dolu (3/3)
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid={`buy-special-${item.id}`}
-                            onClick={(e) => {
-                              e.currentTarget.blur();
-                              onBuy('specials', item.id);
-                            }}
-                            className={`font-display flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-black transition-colors ${
-                              canAfford
-                                ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
-                                : 'border border-amber-300/30 bg-stone-800 text-amber-200 hover:bg-stone-700'
+                            data-testid={`market-buy-special-${item.id}`}
+                            disabled={shieldFull}
+                            onClick={() => onBuy('specials', item.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors whitespace-nowrap ${
+                              shieldFull
+                                ? 'cursor-default bg-emerald-500/25 text-emerald-200'
+                                : affordable
+                                  ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                                  : 'border border-amber-400/35 bg-stone-800 text-amber-200/75 hover:bg-stone-700'
                             }`}
                           >
-                            <GoldCoinSvg className="h-4 w-4 shrink-0" />
-                            <span>Satın Al · {item.price}</span>
+                            {shieldFull ? 'Stok Dolu' : 'Kalkan Al'}
                           </button>
-                        )
-                      ) : !owned ? (
+                        </>
+                      ) : owned ? (
                         <button
                           type="button"
-                          data-testid={`buy-special-${item.id}`}
-                          onClick={(e) => {
-                            e.currentTarget.blur();
-                            onBuy('specials', item.id);
-                          }}
-                          className={`font-display flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-black transition-colors ${
-                            canAfford
-                              ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
-                              : 'border border-amber-300/30 bg-stone-800 text-amber-200 hover:bg-stone-700'
+                          data-testid={`market-toggle-special-${item.id}`}
+                          onClick={() => onEquip('specials', item.id)}
+                          className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-emerald-500 text-stone-950 hover:bg-emerald-400'
+                              : 'border border-white/20 bg-stone-800 text-white hover:bg-stone-700'
                           }`}
                         >
-                          <GoldCoinSvg className="h-4 w-4 shrink-0" />
-                          <span>Satın Al · {item.price}</span>
+                          <Check className="h-3.5 w-3.5" />
+                          {active ? 'Aktif' : 'Etkinleştir'}
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          data-testid={`buy-special-${item.id}`}
-                          aria-pressed={active}
-                          onClick={(e) => {
-                            e.currentTarget.blur();
-                            onEquip('specials', item.id);
-                          }}
-                          className={`font-display flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-black transition-colors ${
-                            active
-                              ? 'border-emerald-400/60 bg-emerald-900/75 text-emerald-200 hover:bg-emerald-900'
-                              : 'border-amber-300/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/35'
-                          }`}
-                        >
-                          {active ? (
-                            <>
-                              <Check className="h-4 w-4" />
-                              Kuşanıldı · Aktif
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles className="h-4 w-4" />
-                              Aktif Et
-                            </>
-                          )}
-                        </button>
+                        <>
+                          <span className="flex items-center gap-1.5 text-sm font-black text-amber-300 tabular-nums whitespace-nowrap">
+                            <Coins className="h-4 w-4 text-amber-400" />
+                            {item.price} Altın
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`market-buy-special-${item.id}`}
+                            onClick={() => onBuy('specials', item.id)}
+                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-colors whitespace-nowrap ${
+                              affordable
+                                ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                                : 'border border-amber-400/35 bg-stone-800 text-amber-200/75 hover:bg-stone-700'
+                            }`}
+                          >
+                            {!affordable && <Lock className="h-3.5 w-3.5" />}
+                            Satın Al
+                          </button>
+                        </>
                       )}
                     </div>
-                  </article>
+                  </div>
                 );
               })}
             </div>

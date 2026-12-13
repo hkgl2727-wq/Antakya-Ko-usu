@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import type {
-  CharacterId,
-  MonumentKind,
-  OutfitId,
-  RegionId,
-  SkateboardSkinId,
+import {
+  CHARACTERS,
+  type CharacterId,
+  type MonumentKind,
+  type OutfitId,
+  type RegionId,
+  type SkateboardSkinId,
 } from './types';
 
 export interface CharacterTextureSet {
@@ -997,6 +998,8 @@ export function createProceduralTexturePack(
     pantsHex: string,
     shoeHex: string,
     hasBeard = false,
+    isFemale = false,
+    irisHex = '#3f2a1d',
   ): CharacterTextureSet => {
     // Festive Winter Sweater / Coat Fabric + Snowflake & Holiday Knit Pattern
     const [fc, fctx] = makeCanvas(256, 256);
@@ -1132,7 +1135,7 @@ export function createProceduralTexturePack(
         factx.beginPath();
         factx.ellipse(ex, 98, 22, 17, 0, 0, Math.PI * 2);
         factx.fill();
-        factx.fillStyle = id === 'ayse' ? '#4c1d95' : '#3f2a1d';
+        factx.fillStyle = isFemale ? irisHex : '#3f2a1d';
         factx.beginPath();
         factx.arc(ex, 98, 11, 0, Math.PI * 2);
         factx.fill();
@@ -1145,7 +1148,7 @@ export function createProceduralTexturePack(
         factx.arc(ex + 3.5, 93, 3.2, 0, Math.PI * 2);
         factx.fill();
         factx.strokeStyle = '#1c1917';
-        factx.lineWidth = 3.5;
+        factx.lineWidth = isFemale ? 4.5 : 3.5;
         factx.beginPath();
         factx.arc(ex, 98, 20, Math.PI * 1.15, Math.PI * 1.85);
         factx.stroke();
@@ -1157,7 +1160,7 @@ export function createProceduralTexturePack(
       factx.fill();
     }
 
-    // Beard for Hakan or confident warm smile
+    // Beard for Furkan or confident warm smile
     if (hasBeard) {
       factx.fillStyle = '#241b17';
       factx.beginPath();
@@ -1165,8 +1168,12 @@ export function createProceduralTexturePack(
       factx.fill();
     }
     factx.strokeStyle =
-      hasBeard || id === 'hamdi' ? '#fff7ed' : '#9a3412';
-    factx.lineWidth = 7;
+      hasBeard || id === 'hamdi'
+        ? '#fff7ed'
+        : isFemale
+          ? '#be185d'
+          : '#9a3412';
+    factx.lineWidth = isFemale ? 6 : 7;
     factx.lineCap = 'round';
     factx.beginPath();
     factx.arc(128, id === 'hamdi' ? 156 : 162, 26, 0.22, Math.PI - 0.22);
@@ -1179,14 +1186,33 @@ export function createProceduralTexturePack(
     return { fabricTex, pantsTex, shoeTex, faceTex };
   };
 
-  const characterTextures: Record<CharacterId, CharacterTextureSet> = {
-    hakan: makeCharacterTextures('hakan', '#b91c1c', '#f8fafc', '#1e293b', '#dc2626', true),
-    mert: makeCharacterTextures('mert', '#15803d', '#ef4444', '#1e293b', '#16a34a', false),
-    mehmet: makeCharacterTextures('mehmet', '#18181b', '#be123c', '#09090b', '#9f1239', false),
-    ayse: makeCharacterTextures('ayse', '#dc2626', '#fff1f2', '#3f1d2b', '#f43f5e', false),
-    emre: makeCharacterTextures('emre', '#14532d', '#facc15', '#1e293b', '#ca8a04', false),
-    hamdi: makeCharacterTextures('hamdi', '#52250e', '#dc2626', '#431d0a', '#dc2626', false),
+  const femaleIrisPalette: Partial<Record<CharacterId, string>> = {
+    busra: '#4c1d95',
+    rumeysa: '#0f766e',
+    zeynep: '#6b21a8',
+    hatice: '#9d174d',
+    elif: '#1e3a8a',
+    melis: '#b45309',
+    esra: '#0369a1',
+    ece: '#7e22ce',
+    derya: '#be123c',
   };
+
+  const characterTextures = Object.fromEntries(
+    CHARACTERS.map((char) => [
+      char.id,
+      makeCharacterTextures(
+        char.id,
+        char.id === 'hamdi' ? '#52250e' : char.accentColor,
+        char.secondaryColor,
+        char.pantsColor,
+        char.shoeColor,
+        char.id === 'furkan',
+        char.gender === 'female',
+        femaleIrisPalette[char.id] ?? '#3f2a1d',
+      ),
+    ]),
+  ) as Record<CharacterId, CharacterTextureSet>;
 
   // 13. High-Contrast Crisp 3D Monument Nameplate Signboards
   const makeMonumentSign = (title: string, bg: string, border: string) => {
@@ -1321,6 +1347,14 @@ export function createProceduralTexturePack(
     flame: makeSkateDeckTex('#451a03', '#f97316', '#ef4444', '#fde047', 'flame'),
     frost: makeSkateDeckTex('#082f49', '#38bdf8', '#e0f2fe', '#ffffff', 'frost'),
     royal: makeSkateDeckTex('#2e1065', '#facc15', '#9b30ff', '#fde047', 'royal'),
+    emerald_dash: makeSkateDeckTex('#064e3b', '#34d399', '#a7f3d0', '#ffffff', 'frost'),
+    sunset_wave: makeSkateDeckTex('#881337', '#fb7185', '#f97316', '#fde047', 'flame'),
+    neon_cyber: makeSkateDeckTex('#1e1b4b', '#e879f9', '#22d3ee', '#ffffff', 'royal'),
+    copper_kunefe: makeSkateDeckTex('#7c2d12', '#fbbf24', '#d97706', '#fef08a', 'royal'),
+    marine_turbo: makeSkateDeckTex('#0f172a', '#0ea5e9', '#f8fafc', '#38bdf8', 'frost'),
+    crimson_hawk: makeSkateDeckTex('#18181b', '#ef4444', '#991b1b', '#fca5a5', 'flame'),
+    obsidian_pro: makeSkateDeckTex('#09090b', '#e2e8f0', '#475569', '#ffffff', 'royal'),
+    hatay_legend: makeSkateDeckTex('#3b0764', '#fde047', '#c084fc', '#fef08a', 'royal'),
   };
 
   // 14c. Market Outfit Fabric & Pants Texture Sets
@@ -1395,27 +1429,17 @@ export function createProceduralTexturePack(
     Exclude<OutfitId, 'holiday_knit'>,
     OutfitTexturePair
   > = {
-    winter_parka: makeOutfitPair(
-      '#1e3a8a',
-      '#bae6fd',
-      '#0f172a',
-      '#38bdf8',
-      'parka',
-    ),
-    street_track: makeOutfitPair(
-      '#18181b',
-      '#2dd4bf',
-      '#27272a',
-      '#2dd4bf',
-      'track',
-    ),
-    royal_gold: makeOutfitPair(
-      '#581c87',
-      '#fde047',
-      '#1e102e',
-      '#f59e0b',
-      'royal',
-    ),
+    winter_parka: makeOutfitPair('#1e3a8a', '#bae6fd', '#0f172a', '#38bdf8', 'parka'),
+    street_track: makeOutfitPair('#18181b', '#2dd4bf', '#27272a', '#2dd4bf', 'track'),
+    royal_gold: makeOutfitPair('#581c87', '#fde047', '#1e102e', '#f59e0b', 'royal'),
+    antakya_velvet: makeOutfitPair('#9f1239', '#fef3c7', '#3f0c1d', '#fb7185', 'royal'),
+    harbiye_emerald: makeOutfitPair('#065f46', '#a7f3d0', '#064e3b', '#34d399', 'parka'),
+    iskenderun_navy: makeOutfitPair('#0c4a6e', '#f8fafc', '#0f172a', '#0ea5e9', 'parka'),
+    kunefe_amber: makeOutfitPair('#9a3412', '#fde047', '#431407', '#fb923c', 'royal'),
+    amanos_carbon: makeOutfitPair('#111827', '#ef4444', '#09090b', '#f87171', 'track'),
+    snow_crystal: makeOutfitPair('#0369a1', '#f0f9ff', '#0c4a6e', '#7dd3fc', 'parka'),
+    asi_sunset: makeOutfitPair('#be185d', '#fcd34d', '#500724', '#f43f5e', 'track'),
+    midnight_neon: makeOutfitPair('#1e1b4b', '#c084fc', '#09090b', '#facc15', 'royal'),
   };
 
   // 15. High-Contrast Purple "Yapımcı HAKAN GÜL" Wall Mural Texture

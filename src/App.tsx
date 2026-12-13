@@ -5,8 +5,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
+import { LevelMapModal } from './components/LevelMapModal';
 import { MarketModal } from './components/MarketModal';
-import { GameOverModal, PauseModal } from './components/Modals';
+import { MenuModal } from './components/MenuModal';
+import { GameOverModal, LevelCompleteModal, PauseModal } from './components/Modals';
+import { SplashScreen } from './components/SplashScreen';
 import { TitleOverlay } from './components/TitleOverlay';
 import { SoundEngine } from './game/audio';
 import { RunnerEngine } from './game/engine';
@@ -16,17 +19,22 @@ import {
   equipMarketItem,
   loadBestScore,
   loadMarketState,
+  loadStoryProgress,
   purchaseMarketItem,
   saveMarketState,
 } from './game/rules';
-import type {
-  CharacterId,
-  GameState,
-  HudSnapshot,
-  MarketCategory,
-  MarketSaveState,
-  RegionId,
-  RunSummary,
+import {
+  TOTAL_STORY_LEVELS,
+  type CharacterId,
+  type GameState,
+  type HudSnapshot,
+  type LevelCompleteSummary,
+  type MarketCategory,
+  type MarketSaveState,
+  type PlayMode,
+  type RegionId,
+  type RunSummary,
+  type StoryProgress,
 } from './game/types';
 
 function loadInitialMarketState(): MarketSaveState {
@@ -50,6 +58,8 @@ function loadInitialMarketState(): MarketSaveState {
 }
 
 const INITIAL_HUD: HudSnapshot = {
+  playMode: 'story',
+  levelGoal: null,
   score: 0,
   distance: 0,
   coins: 0,
@@ -78,14 +88,32 @@ export default function App() {
   const soundRef = useRef<SoundEngine | null>(null);
 
   const [gameState, setGameState] = useState<GameState>('title');
-  const [selectedCharacter, setSelectedCharacter] =
-    useState<CharacterId>('hakan');
-  const [selectedRegion, setSelectedRegion] = useState<RegionId>('antakya');
-  const [bestScore, setBestScore] = useState<number>(() => loadBestScore());
+  const [playMode, setPlayMode] = useState<PlayMode>('story');
+  const [storyProgress, setStoryProgress] = useState<StoryProgress>(() =>
+    loadStoryProgress(),
+  );
+  const [selectedLevel, setSelectedLevel] = useState<number>(
+    () => loadStoryProgress().acikBolum,
+  );
+  const [splashVisible, setSplashVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') !== '1' && params.get('skip_splash') !== '1';
+  });
+  const [engineReady, setEngineReady] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [levelMapOpen, setLevelMapOpen] = useState(false);
   const [marketState, setMarketState] = useState<MarketSaveState>(() =>
     loadInitialMarketState(),
   );
+  const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>(
+    () => marketState.equippedCharacter,
+  );
+  const [selectedRegion, setSelectedRegion] = useState<RegionId>('antakya');
+  const [bestScore, setBestScore] = useState<number>(() => loadBestScore());
   const [marketOpen, setMarketOpen] = useState(false);
+  const [marketInitialTab, setMarketInitialTab] =
+    useState<MarketCategory>('characters');
   const [marketFeedback, setMarketFeedback] = useState<{
     tone: 'error' | 'success';
     message: string;
@@ -93,9 +121,11 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(() => ({
     ...INITIAL_HUD,
-    vaultGold: loadMarketState().vaultGold,
+    vaultGold: marketState.vaultGold,
   }));
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
+  const [levelCompleteSummary, setLevelCompleteSummary] =
+    useState<LevelCompleteSummary | null>(null);
 
   useEffect(() => {
     document.body.dataset.state = gameState;
@@ -107,19 +137,40 @@ export default function App() {
     setIsMuted(nextMuted);
   }, []);
 
+  const handleSkipTrack = useCallback(() => {
+    const sound = soundRef.current;
+    if (!sound) return;
+    const next = sound.skipMusicTrack();
+    if (next) {
+      setHud((prev) => ({
+        ...prev,
+        musicTrackTitle: next.title,
+        musicTrackSeq: sound.getMusicChangeSeq(),
+      }));
+    }
+  }, []);
+
   const handleStart = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
+    setMenuOpen(false);
     setMarketOpen(false);
+    setLevelMapOpen(false);
     setRunSummary(null);
+    setLevelCompleteSummary(null);
+    const activeChar = marketStateRef.current.equippedCharacter;
+    setSelectedCharacter(activeChar);
+    engine.selectCharacter(activeChar);
+    engine.setPlayConfig(playMode, selectedLevel);
     setHud((prev) => ({
       ...INITIAL_HUD,
+      playMode,
       vaultGold: prev.vaultGold,
     }));
     setGameState('playing');
     document.body.dataset.state = 'playing';
     engine.startRun();
-  }, []);
+  }, [playMode, selectedLevel]);
 
   const handlePause = useCallback(() => {
     const engine = engineRef.current;
@@ -145,21 +196,77 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     engine.returnToTitle();
+    const activeChar = marketStateRef.current.equippedCharacter;
+    setSelectedCharacter(activeChar);
+    engine.selectCharacter(activeChar);
     setRunSummary(null);
+    setLevelCompleteSummary(null);
+    setStoryProgress(loadStoryProgress());
     setBestScore(loadBestScore());
     setGameState('title');
   }, []);
 
-  const handleOpenMarket = useCallback(() => {
-    setMarketFeedback(null);
-    setMarketOpen(true);
+  const handleSelectPlayMode = useCallback(
+    (mode: PlayMode) => {
+      setPlayMode(mode);
+      engineRef.current?.setPlayConfig(mode, selectedLevel);
+    },
+    [selectedLevel],
+  );
+
+  const handleSelectLevel = useCallback((lvl: number, autoStart = false) => {
+    const clamped = Math.max(1, Math.min(TOTAL_STORY_LEVELS, Math.floor(lvl)));
+    setPlayMode('story');
+    setSelectedLevel(clamped);
+    engineRef.current?.setPlayConfig('story', clamped);
+    if (autoStart) {
+      const engine = engineRef.current;
+      if (!engine) return;
+      setLevelMapOpen(false);
+      setMarketOpen(false);
+      setRunSummary(null);
+      setLevelCompleteSummary(null);
+      setHud((prev) => ({
+        ...INITIAL_HUD,
+        playMode: 'story',
+        vaultGold: prev.vaultGold,
+      }));
+      setGameState('playing');
+      document.body.dataset.state = 'playing';
+      engine.startRun();
+    }
   }, []);
+
+  const handleNextLevel = useCallback(() => {
+    const current = levelCompleteSummary?.level ?? selectedLevel;
+    const nextLvl =
+      current < TOTAL_STORY_LEVELS ? current + 1 : TOTAL_STORY_LEVELS;
+    handleSelectLevel(nextLvl, true);
+  }, [handleSelectLevel, levelCompleteSummary, selectedLevel]);
+
+  const handleOpenMarket = useCallback(
+    (category: MarketCategory = 'characters') => {
+      setMenuOpen(false);
+      setMarketInitialTab(category);
+      setMarketFeedback(null);
+      setMarketOpen(true);
+    },
+    [],
+  );
 
   const handleBuyMarketItem = useCallback(
     (category: MarketCategory, itemId: string) => {
       const res = purchaseMarketItem(marketState, category, itemId);
       setMarketState(res.nextState);
       engineRef.current?.setMarketState(res.nextState);
+      if (
+        category === 'characters' &&
+        res.status !== 'insufficient_gold' &&
+        res.status !== 'not_found'
+      ) {
+        setSelectedCharacter(res.nextState.equippedCharacter);
+        engineRef.current?.selectCharacter(res.nextState.equippedCharacter);
+      }
       if (res.status === 'insufficient_gold') {
         setMarketFeedback({ tone: 'error', message: res.message });
       } else {
@@ -174,6 +281,10 @@ export default function App() {
       const res = equipMarketItem(marketState, category, itemId);
       setMarketState(res.nextState);
       engineRef.current?.setMarketState(res.nextState);
+      if (category === 'characters' && res.status !== 'not_found') {
+        setSelectedCharacter(res.nextState.equippedCharacter);
+        engineRef.current?.selectCharacter(res.nextState.equippedCharacter);
+      }
       setMarketFeedback({ tone: 'success', message: res.message });
     },
     [marketState],
@@ -205,19 +316,34 @@ export default function App() {
         setBestScore(summary.bestScore);
         setGameState('gameover');
       },
+      onLevelComplete: (summary) => {
+        setLevelCompleteSummary(summary);
+        setStoryProgress(loadStoryProgress());
+        setSelectedLevel(summary.nextLevelUnlocked);
+        setBestScore(loadBestScore());
+        setGameState('level_complete');
+      },
       onPauseRequest: () => callbacksRef.current.onPause(),
       onMuteToggleRequest: () => callbacksRef.current.onToggleMute(),
       onStartFromTitleRequest: () => {
-        if (!marketOpenRef.current) {
+        if (
+          !splashVisibleRef.current &&
+          !menuOpenRef.current &&
+          !marketOpenRef.current &&
+          !levelMapOpenRef.current
+        ) {
           callbacksRef.current.onStart();
         }
       },
     });
     engine.setMarketState(marketStateRef.current);
+    engine.setPlayConfig(playModeRef.current, selectedLevelRef.current);
     engineRef.current = engine;
+    setEngineReady(true);
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
+      setSplashVisible(false);
       setGameState('playing');
       document.body.dataset.state = 'playing';
       engine.startRun();
@@ -229,13 +355,28 @@ export default function App() {
     };
   }, []);
 
+  const splashVisibleRef = useRef(splashVisible);
+  splashVisibleRef.current = splashVisible;
+  const menuOpenRef = useRef(menuOpen);
+  menuOpenRef.current = menuOpen;
   const marketOpenRef = useRef(marketOpen);
   marketOpenRef.current = marketOpen;
+  const levelMapOpenRef = useRef(levelMapOpen);
+  levelMapOpenRef.current = levelMapOpen;
   const marketStateRef = useRef(marketState);
   marketStateRef.current = marketState;
+  const playModeRef = useRef(playMode);
+  playModeRef.current = playMode;
+  const selectedLevelRef = useRef(selectedLevel);
+  selectedLevelRef.current = selectedLevel;
 
   const handleSelectCharacter = (id: CharacterId) => {
     setSelectedCharacter(id);
+    if (marketState.unlockedCharacters.includes(id)) {
+      const res = equipMarketItem(marketState, 'characters', id);
+      setMarketState(res.nextState);
+      engineRef.current?.setMarketState(res.nextState);
+    }
     engineRef.current?.selectCharacter(id);
   };
 
@@ -253,18 +394,36 @@ export default function App() {
         className="absolute inset-0 h-full w-full"
       />
 
-      {gameState === 'title' && (
+      {gameState === 'title' && !splashVisible && (
         <TitleOverlay
           selectedCharacter={selectedCharacter}
+          unlockedCharacters={marketState.unlockedCharacters}
+          onSelectCharacter={handleSelectCharacter}
+          onStart={handleStart}
+          onOpenMenu={() => setMenuOpen(true)}
+          onOpenMarket={handleOpenMarket}
+        />
+      )}
+
+      {menuOpen && gameState === 'title' && !splashVisible && (
+        <MenuModal
+          playMode={playMode}
+          selectedLevel={selectedLevel}
+          storyProgress={storyProgress}
           selectedRegion={selectedRegion}
           bestScore={bestScore}
           vaultGold={marketState.vaultGold}
           isMuted={isMuted}
-          onSelectCharacter={handleSelectCharacter}
+          onSelectPlayMode={handleSelectPlayMode}
           onSelectRegion={handleSelectRegion}
-          onStart={handleStart}
+          onOpenLevelMap={() => {
+            setMenuOpen(false);
+            setLevelMapOpen(true);
+          }}
           onOpenMarket={handleOpenMarket}
           onToggleMute={handleToggleMute}
+          onStart={handleStart}
+          onClose={() => setMenuOpen(false)}
         />
       )}
 
@@ -274,6 +433,7 @@ export default function App() {
           isMuted={isMuted}
           onPause={handlePause}
           onToggleMute={handleToggleMute}
+          onSkipTrack={handleSkipTrack}
         />
       )}
 
@@ -290,18 +450,46 @@ export default function App() {
           summary={runSummary}
           vaultGold={marketState.vaultGold}
           onRestart={handleStart}
-          onOpenMarket={handleOpenMarket}
+          onOpenMarket={() => handleOpenMarket('characters')}
           onReturnToTitle={handleReturnToTitle}
+        />
+      )}
+
+      {gameState === 'level_complete' && levelCompleteSummary && (
+        <LevelCompleteModal
+          summary={levelCompleteSummary}
+          vaultGold={marketState.vaultGold}
+          onNextLevel={handleNextLevel}
+          onOpenMarket={() => handleOpenMarket('characters')}
+          onOpenLevelMap={() => setLevelMapOpen(true)}
+          onReturnToTitle={handleReturnToTitle}
+        />
+      )}
+
+      {levelMapOpen && (
+        <LevelMapModal
+          storyProgress={storyProgress}
+          selectedLevel={selectedLevel}
+          onSelectLevel={handleSelectLevel}
+          onClose={() => setLevelMapOpen(false)}
         />
       )}
 
       {marketOpen && (
         <MarketModal
           marketState={marketState}
+          initialCategory={marketInitialTab}
           feedback={marketFeedback}
           onBuy={handleBuyMarketItem}
           onEquip={handleEquipMarketItem}
           onClose={() => setMarketOpen(false)}
+        />
+      )}
+
+      {splashVisible && (
+        <SplashScreen
+          engineReady={engineReady}
+          onComplete={() => setSplashVisible(false)}
         />
       )}
     </main>

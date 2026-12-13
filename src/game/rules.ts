@@ -7,10 +7,13 @@ import {
   MAX_FOV,
   MAX_RUN_SPEED,
   POWERUP_META,
+  STORY_THEMES,
+  TOTAL_STORY_LEVELS,
   type CharacterConfig,
   type CharacterId,
   type CollectibleKind,
   type CulturalCard,
+  type LevelConfig,
   type MarketCategory,
   type MarketOutfitItem,
   type MarketSaveState,
@@ -21,9 +24,15 @@ import {
   type PowerUpKind,
   type SkateboardSkinId,
   type SpecialPerkId,
+  type StoryCollectTarget,
+  type StoryGameMode,
+  type StoryProgress,
+  type StoryThemeConfig,
 } from './types';
 
 export const BEST_SCORE_STORAGE_KEY = 'hatay_kosusu_best_score_v1';
+export const STORY_UNLOCKED_STORAGE_KEY = 'acikBolum';
+export const STORY_STARS_STORAGE_KEY = 'bolumYildizlari';
 
 export function getCharacterConfig(id: CharacterId): CharacterConfig {
   return CHARACTERS.find((c) => c.id === id) ?? CHARACTERS[0];
@@ -618,7 +627,7 @@ export function computeSurfaceHeightAt(
       let bridgeY = b.deckHeight * slopeT;
 
       const raisedX = LANE_X_POSITIONS[b.raisedLane] ?? 0;
-      if (Math.abs(playerX - raisedX) < 1.15) {
+      if (Math.abs(playerX - raisedX) < 1.15 && playerY >= b.raisedHeight * slopeT - 0.62) {
         bridgeY = Math.max(bridgeY, b.raisedHeight * slopeT);
       }
       floorY = Math.max(floorY, bridgeY);
@@ -635,26 +644,177 @@ export function computeSurfaceHeightAt(
     if (
       0 <= rampStartZ &&
       0 >= rampEndZ &&
-      Math.abs(playerX - rampX) < 1.15
+      Math.abs(playerX - rampX) < 1.2
     ) {
       const t = (rampStartZ - 0) / (rampStartZ - rampEndZ);
       const rampY = ov.deckHeight * Math.min(1, Math.max(0, t));
-      if (playerY <= rampY + 0.55 || playerY >= rampY - 0.35) {
+      if (playerY >= rampY - 0.65) {
         floorY = Math.max(floorY, rampY);
       }
     }
 
     if (0 <= rampEndZ && 0 >= deckEndZ) {
-      const onDeckLane = ov.deckLanes.some(
-        (lane) => Math.abs(playerX - (LANE_X_POSITIONS[lane] ?? 0)) < 1.18,
-      );
-      if (onDeckLane && playerY >= ov.deckHeight - 0.55) {
+      const minDeckX = (LANE_X_POSITIONS[ov.deckLanes[0]] ?? 0) - 1.24;
+      const maxDeckX = (LANE_X_POSITIONS[ov.deckLanes[1]] ?? 0) + 1.24;
+      if (
+        playerX >= minDeckX &&
+        playerX <= maxDeckX &&
+        playerY >= ov.deckHeight - 0.65
+      ) {
         floorY = Math.max(floorY, ov.deckHeight);
       }
     }
   }
 
   return floorY;
+}
+
+export interface SurfaceWallBoundsInput {
+  playerX: number;
+  playerY: number;
+  playerVy: number;
+  playerHeight: number;
+  targetLane: number;
+  overpasses: readonly OverpassSurface[];
+  bridges: readonly BridgeSurface[];
+}
+
+export interface SurfaceWallBoundsResult {
+  playerX: number;
+  playerY: number;
+  playerVy: number;
+  targetLane: number;
+  floorY: number;
+}
+
+/**
+ * Enforces solid lateral boundaries on overpass railings, ramp curbs, bridge raised
+ * stone curbs, and roadside walls, plus prevents head clipping into the overpass underside.
+ */
+export function resolveSurfaceAndWallBounds(
+  input: SurfaceWallBoundsInput,
+): SurfaceWallBoundsResult {
+  let playerX = Math.max(-3.45, Math.min(3.45, input.playerX));
+  let playerY = input.playerY;
+  let playerVy = input.playerVy;
+  let targetLane = Math.max(0, Math.min(2, input.targetLane));
+
+  for (const ov of input.overpasses) {
+    const rampStartZ = ov.z + 14;
+    const rampEndZ = ov.z + 8;
+    const deckEndZ = ov.z - 8;
+
+    // 1. Ramp zone (z + 14 down to z + 8)
+    if (0 <= rampStartZ && 0 >= rampEndZ) {
+      const rampX = LANE_X_POSITIONS[ov.rampLane] ?? 0;
+      const t = Math.min(1, Math.max(0, rampStartZ / (rampStartZ - rampEndZ)));
+      const rampY = ov.deckHeight * t;
+      const onRampFootprint = Math.abs(playerX - rampX) <= 1.22;
+
+      if (onRampFootprint && playerY >= rampY - 0.55 && playerY < rampY + 0.65) {
+        // Running on ramp surface: keep inside ramp side curbs
+        const minRampX = rampX - 0.94;
+        const maxRampX = rampX + 0.94;
+        if (playerX < minRampX) playerX = minRampX;
+        if (playerX > maxRampX) playerX = maxRampX;
+        targetLane = ov.rampLane;
+      } else if (rampY > 0.75 && playerY < rampY - 0.45) {
+        // Adjacent ground lane: prevent clipping into solid ramp side wall
+        const rampHalfBlock = 1.32;
+        if (Math.abs(playerX - rampX) < rampHalfBlock) {
+          if (playerX <= rampX) {
+            playerX = Math.max(-3.45, rampX - rampHalfBlock);
+            if (targetLane === ov.rampLane && ov.rampLane > 0) {
+              targetLane = ov.rampLane - 1;
+            }
+          } else {
+            playerX = Math.min(3.45, rampX + rampHalfBlock);
+            if (targetLane === ov.rampLane && ov.rampLane < 2) {
+              targetLane = ov.rampLane + 1;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Elevated deck zone (z + 8 down to z - 8)
+    if (0 <= rampEndZ && 0 >= deckEndZ) {
+      const minDeckX = (LANE_X_POSITIONS[ov.deckLanes[0]] ?? 0) - 1.24;
+      const maxDeckX = (LANE_X_POSITIONS[ov.deckLanes[1]] ?? 0) + 1.24;
+      const railHalfThickness = 0.42;
+
+      if (playerY >= ov.deckHeight - 0.65 && playerY < ov.deckHeight + 0.78) {
+        if (playerX >= minDeckX && playerX <= maxDeckX) {
+          // On overpass topY: keep securely inside handrails
+          const safeMinX = minDeckX + railHalfThickness;
+          const safeMaxX = maxDeckX - railHalfThickness;
+          if (playerX < safeMinX) playerX = safeMinX;
+          if (playerX > safeMaxX) playerX = safeMaxX;
+          if (targetLane < ov.deckLanes[0]) targetLane = ov.deckLanes[0];
+          if (targetLane > ov.deckLanes[1]) targetLane = ov.deckLanes[1];
+        } else if (playerX > maxDeckX && playerX < maxDeckX + railHalfThickness) {
+          // Approaching deck edge from outside right: block outer handrail
+          playerX = Math.min(3.45, maxDeckX + railHalfThickness);
+          if (targetLane <= ov.deckLanes[1] && ov.deckLanes[1] < 2) {
+            targetLane = ov.deckLanes[1] + 1;
+          }
+        } else if (playerX < minDeckX && playerX > minDeckX - railHalfThickness) {
+          // Approaching deck edge from outside left: block outer handrail
+          playerX = Math.max(-3.45, minDeckX - railHalfThickness);
+          if (targetLane >= ov.deckLanes[0] && ov.deckLanes[0] > 0) {
+            targetLane = ov.deckLanes[0] - 1;
+          }
+        }
+      } else if (
+        playerX >= minDeckX - 0.25 &&
+        playerX <= maxDeckX + 0.25 &&
+        playerY < ov.deckHeight - 1.0
+      ) {
+        // Running beneath overpass deck: block head from passing through deck bottom slab
+        const deckBottomY = ov.deckHeight - 0.34;
+        if (playerY + input.playerHeight > deckBottomY) {
+          playerY = Math.max(0, deckBottomY - input.playerHeight);
+          if (playerVy > 0) playerVy = 0;
+        }
+      }
+    }
+  }
+
+  // 3. Stone river bridge raised walkway vertical stone curb
+  for (const br of input.bridges) {
+    const relZ = -br.z;
+    if (relZ >= -8.5 && relZ <= 8.5) {
+      const raisedX = LANE_X_POSITIONS[br.raisedLane] ?? 0;
+      if (playerY < br.raisedHeight - 0.35) {
+        const curbHalf = 1.32;
+        if (Math.abs(playerX - raisedX) < curbHalf) {
+          if (playerX <= raisedX) {
+            playerX = Math.max(-3.45, raisedX - curbHalf);
+          } else {
+            playerX = Math.min(3.45, raisedX + curbHalf);
+          }
+          if (targetLane === br.raisedLane) {
+            targetLane = br.raisedLane === 0 ? 1 : 1;
+          }
+        }
+      }
+    }
+  }
+
+  const floorY = computeSurfaceHeightAt(
+    playerX,
+    playerY,
+    input.overpasses,
+    input.bridges,
+  );
+
+  return {
+    playerX,
+    playerY,
+    playerVy,
+    targetLane,
+    floorY,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -787,6 +947,94 @@ export const MARKET_OUTFITS: readonly MarketOutfitItem[] = [
     secondaryColor: '#fde047',
     accentColor: '#f59e0b',
   },
+  {
+    id: 'antakya_velvet',
+    name: 'Antakya Kadife Kaban',
+    subtitle: 'Nar Çiçeği & Krem Kürklü',
+    description:
+      'Uzun Çarşı akşamları için sıcak nar kırmızısı kadife dokulu, krem yün yakalı zarif kış kabanı.',
+    price: 280,
+    primaryColor: '#9f1239',
+    secondaryColor: '#fef3c7',
+    accentColor: '#fb7185',
+  },
+  {
+    id: 'harbiye_emerald',
+    name: 'Harbiye Zümrüt Parka',
+    subtitle: 'Çam Yeşili & Gümüş Detay',
+    description:
+      'Harbiye şelalelerinin doğasından ilham alan su geçirmez zümrüt yeşili dağcı parkası.',
+    price: 340,
+    primaryColor: '#065f46',
+    secondaryColor: '#a7f3d0',
+    accentColor: '#34d399',
+  },
+  {
+    id: 'iskenderun_navy',
+    name: 'Körfez Denizci Montu',
+    subtitle: 'Derin Lacivert & Beyaz Şerit',
+    description:
+      'İskenderun sahil rüzgarına dayanıklı çift sıra düğmeli denizci kış montu ve beyaz şeritler.',
+    price: 400,
+    primaryColor: '#0c4a6e',
+    secondaryColor: '#f8fafc',
+    accentColor: '#0ea5e9',
+  },
+  {
+    id: 'kunefe_amber',
+    name: 'Künefe Ateşi Ceket',
+    subtitle: 'Sıcak Bakır & Altın İlmek',
+    description:
+      'Tarihi künefe ocaklarının sıcaklığını taşıyan bakır turuncusu ve altın nakışlı özel ceket.',
+    price: 460,
+    primaryColor: '#9a3412',
+    secondaryColor: '#fde047',
+    accentColor: '#fb923c',
+  },
+  {
+    id: 'amanos_carbon',
+    name: 'Amanos Karbon Taktik',
+    subtitle: 'Mat Siyah & Kızıl Çizgi',
+    description:
+      'Yüksek tempolu koşular için rüzgar kesen karbon dokulu siyah-kızıl akrobatik koşu zırhı.',
+    price: 540,
+    primaryColor: '#111827',
+    secondaryColor: '#ef4444',
+    accentColor: '#f87171',
+  },
+  {
+    id: 'snow_crystal',
+    name: 'Kar Kristali Kürklü Mont',
+    subtitle: 'Buz Beyazı & Gümüş Mavi',
+    description:
+      'Parıldayan gümüş kar tanesi işlemeli beyaz-buz mavisi kış koleksiyonu.',
+    price: 620,
+    primaryColor: '#0369a1',
+    secondaryColor: '#f0f9ff',
+    accentColor: '#7dd3fc',
+  },
+  {
+    id: 'asi_sunset',
+    name: 'Asi Gün Batımı Takımı',
+    subtitle: 'Mercan Mor & Altın Çizgi',
+    description:
+      'Asi Nehri üzerindeki gün batımı renklerini yansıtan mercan ve altın geçişli özel tasarım.',
+    price: 720,
+    primaryColor: '#be185d',
+    secondaryColor: '#fcd34d',
+    accentColor: '#f43f5e',
+  },
+  {
+    id: 'midnight_neon',
+    name: 'Gece Şampiyonu Neon',
+    subtitle: 'Obsidyen & Mor Neon Işık',
+    description:
+      'Hatay Şampiyonlar Zirvesi gece etabı için ışıldayan mor-altın çizgili efsanevi kostüm.',
+    price: 850,
+    primaryColor: '#1e1b4b',
+    secondaryColor: '#c084fc',
+    accentColor: '#facc15',
+  },
 ];
 
 export const MARKET_SKATEBOARDS: readonly MarketSkateboardItem[] = [
@@ -842,6 +1090,110 @@ export const MARKET_SKATEBOARDS: readonly MarketSkateboardItem[] = [
     sparkPrimaryHex: 0xfacc15,
     sparkSecondaryHex: 0x9b30ff,
   },
+  {
+    id: 'emerald_dash',
+    name: 'Harbiye Zümrüt Kaykay',
+    subtitle: 'Yeşil Doğa & +2.2 Hız',
+    description:
+      'Harbiye yaylasının hızına uygun zümrüt yeşil karbon tahta ve parlak su yeşili kıvılcımlar.',
+    price: 300,
+    speedBonus: 2.2,
+    deckColor: '#064e3b',
+    railColor: '#34d399',
+    sparkPrimaryHex: 0x34d399,
+    sparkSecondaryHex: 0xa7f3d0,
+  },
+  {
+    id: 'sunset_wave',
+    name: 'Asi Dalgası Kaykayı',
+    subtitle: 'Mercan Turuncu & +2.4 Hız',
+    description:
+      'Akdeniz günbatımı renginde aerodinamik kavisli güverte ve akıcı +2.4 ek hız artışı.',
+    price: 360,
+    speedBonus: 2.4,
+    deckColor: '#881337',
+    railColor: '#fb7185',
+    sparkPrimaryHex: 0xfb7185,
+    sparkSecondaryHex: 0xfde047,
+  },
+  {
+    id: 'neon_cyber',
+    name: 'Gece Neon Sürat',
+    subtitle: 'Mor-Cyan Işıklı & +2.6 Hız',
+    description:
+      'Çift neon raylı gece yarısı kaykayı. Yüksek hızda gökkuşağı kıvılcım izi bırakır.',
+    price: 430,
+    speedBonus: 2.6,
+    deckColor: '#1e1b4b',
+    railColor: '#e879f9',
+    sparkPrimaryHex: 0xe879f9,
+    sparkSecondaryHex: 0x22d3ee,
+  },
+  {
+    id: 'copper_kunefe',
+    name: 'Bakır Künefe Tepsisi',
+    subtitle: 'Antakya Bakırı & +2.8 Hız',
+    description:
+      'Usta işi Antakya bakırından ilham alan altın kenarlı efsanevi kaykay ve sıcak kor izi.',
+    price: 510,
+    speedBonus: 2.8,
+    deckColor: '#7c2d12',
+    railColor: '#fbbf24',
+    sparkPrimaryHex: 0xfbbf24,
+    sparkSecondaryHex: 0xf97316,
+  },
+  {
+    id: 'marine_turbo',
+    name: 'Körfez Turbo Kaykay',
+    subtitle: 'Deniz Mavisi & +3.0 Hız',
+    description:
+      'İskenderun sahil yolunda rüzgarı yaran çift türbin çizgili +3.0 hızlı profesyonel kaykay.',
+    price: 600,
+    speedBonus: 3.0,
+    deckColor: '#0f172a',
+    railColor: '#0ea5e9',
+    sparkPrimaryHex: 0x0ea5e9,
+    sparkSecondaryHex: 0xf8fafc,
+  },
+  {
+    id: 'crimson_hawk',
+    name: 'Amanos Kartal Kaykayı',
+    subtitle: 'Siyah-Kızıl & +3.2 Hız',
+    description:
+      'Dağcı serisi ultra hafif gövde ve keskin kızıl kenar raylarıyla +3.2 ek sürat.',
+    price: 700,
+    speedBonus: 3.2,
+    deckColor: '#18181b',
+    railColor: '#ef4444',
+    sparkPrimaryHex: 0xef4444,
+    sparkSecondaryHex: 0xfca5a5,
+  },
+  {
+    id: 'obsidian_pro',
+    name: 'Gölge Obsidyen Pro',
+    subtitle: 'Gümüş Karbon & +3.5 Hız',
+    description:
+      'Elmas kesim siyah karbon güverte ve platin akslarla maksimum manevra dengesi.',
+    price: 820,
+    speedBonus: 3.5,
+    deckColor: '#09090b',
+    railColor: '#e2e8f0',
+    sparkPrimaryHex: 0xe2e8f0,
+    sparkSecondaryHex: 0x94a3b8,
+  },
+  {
+    id: 'hatay_legend',
+    name: 'Hatay Şampiyonu Kaykay',
+    subtitle: 'Altın Taç Seri & +4.0 Hız',
+    description:
+      'Oyunun en hızlı ve en nadir kraliyet kaykayı! Altın-mor enerji izi ve +4.0 hız bonusu.',
+    price: 960,
+    speedBonus: 4.0,
+    deckColor: '#3b0764',
+    railColor: '#fde047',
+    sparkPrimaryHex: 0xfde047,
+    sparkSecondaryHex: 0xc084fc,
+  },
 ];
 
 export const MARKET_SPECIALS: readonly MarketSpecialItem[] = [
@@ -883,6 +1235,8 @@ export const MARKET_SPECIALS: readonly MarketSpecialItem[] = [
 export function createDefaultMarketState(): MarketSaveState {
   return {
     vaultGold: 0,
+    unlockedCharacters: ['furkan'],
+    equippedCharacter: 'furkan',
     unlockedOutfits: ['holiday_knit'],
     equippedOutfit: 'holiday_knit',
     unlockedSkateboards: ['classic'],
@@ -893,16 +1247,39 @@ export function createDefaultMarketState(): MarketSaveState {
   };
 }
 
+function normalizeCharacterId(id: unknown): CharacterId | null {
+  if (id === 'hakan') return 'furkan';
+  return typeof id === 'string' ? (id as CharacterId) : null;
+}
+
 function sanitizeMarketState(raw: unknown): MarketSaveState {
   const def = createDefaultMarketState();
   if (!raw || typeof raw !== 'object') return def;
   const obj = raw as Partial<MarketSaveState>;
 
+  const validChars = new Set<CharacterId>(CHARACTERS.map((c) => c.id));
   const validOutfits = new Set<OutfitId>(MARKET_OUTFITS.map((o) => o.id));
   const validBoards = new Set<SkateboardSkinId>(
     MARKET_SKATEBOARDS.map((b) => b.id),
   );
   const validPerks = new Set<SpecialPerkId>(['magnet_coin_boost', 'extended_gear']);
+
+  const unlockedCharacters = Array.isArray(obj.unlockedCharacters)
+    ? Array.from(
+        new Set<CharacterId>([
+          'furkan',
+          ...obj.unlockedCharacters
+            .map((x) => normalizeCharacterId(x))
+            .filter((x): x is CharacterId => x !== null && validChars.has(x)),
+        ]),
+      )
+    : def.unlockedCharacters;
+
+  const normalizedEquipped = normalizeCharacterId(obj.equippedCharacter);
+  const equippedCharacter =
+    normalizedEquipped && unlockedCharacters.includes(normalizedEquipped)
+      ? normalizedEquipped
+      : 'furkan';
 
   const unlockedOutfits = Array.isArray(obj.unlockedOutfits)
     ? Array.from(
@@ -972,6 +1349,8 @@ function sanitizeMarketState(raw: unknown): MarketSaveState {
 
   return {
     vaultGold,
+    unlockedCharacters,
+    equippedCharacter,
     unlockedOutfits,
     equippedOutfit,
     unlockedSkateboards,
@@ -1040,6 +1419,45 @@ export function purchaseMarketItem(
   itemId: string,
   storage?: Pick<Storage, 'setItem'>,
 ): MarketActionResult {
+  if (category === 'characters') {
+    const char = CHARACTERS.find((c) => c.id === itemId);
+    if (!char) {
+      return { nextState: state, status: 'not_found', message: 'Karakter bulunamadı.' };
+    }
+    if (state.unlockedCharacters.includes(char.id)) {
+      const next = saveMarketState(
+        { ...state, equippedCharacter: char.id },
+        storage,
+      );
+      return {
+        nextState: next,
+        status: 'already_owned',
+        message: `${char.name} seçildi!`,
+      };
+    }
+    if (state.vaultGold < char.price) {
+      return {
+        nextState: state,
+        status: 'insufficient_gold',
+        message: 'Yeterli altın yok!',
+      };
+    }
+    const next = saveMarketState(
+      {
+        ...state,
+        vaultGold: state.vaultGold - char.price,
+        unlockedCharacters: [...state.unlockedCharacters, char.id],
+        equippedCharacter: char.id,
+      },
+      storage,
+    );
+    return {
+      nextState: next,
+      status: 'purchased',
+      message: `${char.name} açıldı ve seçildi!`,
+    };
+  }
+
   if (category === 'outfits') {
     const item = MARKET_OUTFITS.find((o) => o.id === itemId);
     if (!item) {
@@ -1201,6 +1619,22 @@ export function equipMarketItem(
   itemId: string,
   storage?: Pick<Storage, 'setItem'>,
 ): MarketActionResult {
+  if (category === 'characters') {
+    const char = CHARACTERS.find((c) => c.id === itemId);
+    if (!char || !state.unlockedCharacters.includes(char.id)) {
+      return { nextState: state, status: 'not_found', message: 'Önce açmalısın.' };
+    }
+    const next = saveMarketState(
+      { ...state, equippedCharacter: char.id },
+      storage,
+    );
+    return {
+      nextState: next,
+      status: 'equipped',
+      message: `${char.name} seçildi!`,
+    };
+  }
+
   if (category === 'outfits') {
     const item = MARKET_OUTFITS.find((o) => o.id === itemId);
     if (!item || !state.unlockedOutfits.includes(item.id)) {
@@ -1294,3 +1728,238 @@ export function getActiveSpecialModifiers(state: MarketSaveState): {
     powerDurationMultiplier: hasExtendedGear ? 1.25 : 1.0,
   };
 }
+
+// ---------------------------------------------------------------------------
+// 6. 500-Bölüm Haritası, 5 Hatay Teması, 4 Oynanış Modu & Kalıcı İlerleme
+// ---------------------------------------------------------------------------
+const MODE_ROTATION: readonly StoryGameMode[] = [
+  'collect',
+  'chase',
+  'parkour',
+  'time_trial',
+];
+
+const COLLECT_TARGET_ROTATION: readonly StoryCollectTarget[] = [
+  'kebab_meat',
+  'gold_coin',
+  'kunefe_dessert',
+];
+
+export function getStoryThemeForLevel(levelInput: number): StoryThemeConfig {
+  const level = Math.max(1, Math.min(TOTAL_STORY_LEVELS, Math.floor(levelInput)));
+  const chapterIdx = Math.min(
+    STORY_THEMES.length - 1,
+    Math.floor((level - 1) / 100),
+  );
+  return STORY_THEMES[chapterIdx] ?? STORY_THEMES[0];
+}
+
+export function getLevelConfig(levelInput: number): LevelConfig {
+  const level = Math.max(1, Math.min(TOTAL_STORY_LEVELS, Math.floor(levelInput)));
+  const theme = getStoryThemeForLevel(level);
+  const t = (level - 1) / (TOTAL_STORY_LEVELS - 1);
+  const mode = MODE_ROTATION[(level - 1) % MODE_ROTATION.length];
+  const speedMultiplier = Number((1.0 + t * 0.34).toFixed(3));
+  const completionBonusGold = 20 + Math.floor((level - 1) / 20) * 5;
+  const milestoneChestGold =
+    level % 10 === 0 ? 100 + Math.floor(level / 10) * 5 : 0;
+
+  if (mode === 'collect') {
+    const collectIdx = Math.floor((level - 1) / 4) % COLLECT_TARGET_ROTATION.length;
+    const collectTarget = COLLECT_TARGET_ROTATION[collectIdx];
+    const targetCount =
+      collectTarget === 'gold_coin'
+        ? 14 + Math.round(t * 26)
+        : collectTarget === 'kebab_meat'
+          ? 12 + Math.round(t * 22)
+          : 5 + Math.round(t * 10);
+    const itemName =
+      collectTarget === 'gold_coin'
+        ? 'Altın'
+        : collectTarget === 'kebab_meat'
+          ? 'Et Şiş'
+          : 'Künefe';
+    const targetDistance = 240 + Math.round(t * 280);
+    return {
+      level,
+      themeId: theme.id,
+      theme,
+      mode,
+      modeTitle: 'Lezzet & Altın Toplama',
+      goalLabel: `${targetCount} ${itemName} Topla`,
+      goalDescription: `${targetCount} ${itemName} toplayarak Bitiş Kemerini aç ve çizgiyi geç.`,
+      collectTarget,
+      targetCount,
+      targetDistance,
+      timeLimitSeconds: 0,
+      speedMultiplier,
+      completionBonusGold,
+      milestoneChestGold,
+    };
+  }
+
+  if (mode === 'chase') {
+    const targetDistance = 240 + Math.round(t * 360);
+    return {
+      level,
+      themeId: theme.id,
+      theme,
+      mode,
+      modeTitle: 'Polis & Köpekten Kaçış',
+      goalLabel: `${targetDistance}m Kaçışı Tamamla`,
+      goalDescription:
+        'Zabıta ve köpek daha agresif takip ediyor! Yakalanmadan Bitiş Kemerine ulaş.',
+      targetCount: targetDistance,
+      targetDistance,
+      timeLimitSeconds: 0,
+      speedMultiplier,
+      completionBonusGold,
+      milestoneChestGold,
+    };
+  }
+
+  if (mode === 'parkour') {
+    const targetCount = 4 + Math.round(t * 9);
+    const targetDistance = 240 + Math.round(t * 300);
+    return {
+      level,
+      themeId: theme.id,
+      theme,
+      mode,
+      modeTitle: 'Parkur & Akrobasi',
+      goalLabel: `${targetCount} Akrobasi Hareketi`,
+      goalDescription:
+        'Trambolinden zıpla, kaykay aç veya üst/alt geçitlerden geçerek Bitiş Kemerine ulaş.',
+      targetCount,
+      targetDistance,
+      timeLimitSeconds: 0,
+      speedMultiplier,
+      completionBonusGold,
+      milestoneChestGold,
+    };
+  }
+
+  // time_trial
+  const targetDistance = 250 + Math.round(t * 370);
+  const avgSpeed = BASE_RUN_SPEED * speedMultiplier * 1.06;
+  const timeLimitSeconds = Math.max(
+    24,
+    Math.ceil(targetDistance / avgSpeed + 9 - t * 2),
+  );
+  return {
+    level,
+    themeId: theme.id,
+    theme,
+    mode,
+    modeTitle: 'Zamana Karşı Hız',
+    goalLabel: `${timeLimitSeconds}sn İçinde ${targetDistance}m`,
+    goalDescription:
+      'Hız takviyelerini topla, süre dolmadan Bitiş Kemerinden geç!',
+    targetCount: targetDistance,
+    targetDistance,
+    timeLimitSeconds,
+    speedMultiplier,
+    completionBonusGold,
+    milestoneChestGold,
+  };
+}
+
+export function loadStoryProgress(
+  storage?: Pick<Storage, 'getItem'>,
+): StoryProgress {
+  const def: StoryProgress = { acikBolum: 1, bolumYildizlari: {} };
+  try {
+    const store =
+      storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return def;
+
+    const rawLevel = store.getItem(STORY_UNLOCKED_STORAGE_KEY);
+    const parsedLevel = rawLevel ? Number.parseInt(rawLevel, 10) : 1;
+    const acikBolum =
+      Number.isFinite(parsedLevel) && parsedLevel >= 1
+        ? Math.min(TOTAL_STORY_LEVELS, Math.floor(parsedLevel))
+        : 1;
+
+    const rawStars = store.getItem(STORY_STARS_STORAGE_KEY);
+    const bolumYildizlari: Record<number, 1 | 2 | 3> = {};
+    if (rawStars) {
+      const parsed = JSON.parse(rawStars) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          const lvl = Number.parseInt(k, 10);
+          if (
+            Number.isFinite(lvl) &&
+            lvl >= 1 &&
+            lvl <= TOTAL_STORY_LEVELS &&
+            (v === 1 || v === 2 || v === 3)
+          ) {
+            bolumYildizlari[lvl] = v;
+          }
+        }
+      }
+    }
+
+    return { acikBolum, bolumYildizlari };
+  } catch {
+    return def;
+  }
+}
+
+export function saveStoryLevelResult(
+  levelInput: number,
+  stars: 1 | 2 | 3,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
+): StoryProgress {
+  const level = Math.max(1, Math.min(TOTAL_STORY_LEVELS, Math.floor(levelInput)));
+  const current = loadStoryProgress(storage);
+  const prevStars = current.bolumYildizlari[level] ?? 0;
+  const nextStars = Math.max(prevStars, stars) as 1 | 2 | 3;
+  const nextUnlocked = Math.min(
+    TOTAL_STORY_LEVELS,
+    Math.max(current.acikBolum, level + 1),
+  );
+  const nextProgress: StoryProgress = {
+    acikBolum: nextUnlocked,
+    bolumYildizlari: {
+      ...current.bolumYildizlari,
+      [level]: nextStars,
+    },
+  };
+
+  try {
+    const store =
+      storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (store) {
+      store.setItem(STORY_UNLOCKED_STORAGE_KEY, String(nextProgress.acikBolum));
+      store.setItem(
+        STORY_STARS_STORAGE_KEY,
+        JSON.stringify(nextProgress.bolumYildizlari),
+      );
+    }
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+
+  return nextProgress;
+}
+
+export function computeLevelStars(opts: {
+  stumbles: number;
+  timeRemainingSeconds: number | null;
+  timeTotalSeconds: number | null;
+}): 1 | 2 | 3 {
+  if (
+    opts.timeRemainingSeconds !== null &&
+    opts.timeTotalSeconds !== null &&
+    opts.timeTotalSeconds > 0
+  ) {
+    const ratio = opts.timeRemainingSeconds / opts.timeTotalSeconds;
+    if (opts.stumbles === 0 && ratio >= 0.22) return 3;
+    if (ratio >= 0.1) return 2;
+    return 1;
+  }
+  if (opts.stumbles === 0) return 3;
+  if (opts.stumbles === 1) return 2;
+  return 1;
+}
+
